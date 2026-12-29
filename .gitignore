@@ -1,0 +1,9 @@
+*.img
+*.raw
+*.bin
+*.tgz
+*.tar
+__pycache__/
+*.pyc
+build_tmp/
+.venv/
