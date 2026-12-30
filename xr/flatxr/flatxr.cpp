@@ -5,6 +5,7 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <jni.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -29,6 +30,7 @@ struct App {
     jobject activity;
     char runtime[1024];
     bool desktop;
+    bool world; // test card anchored in LOCAL space (6DoF) instead of head-locked VIEW space
     pthread_t thread;
     volatile bool stop;
     bool running;
@@ -37,6 +39,7 @@ struct App {
     XrInstance instance;
     XrSession session;
     XrSpace view;
+    XrSpace headSpace; // VIEW space, only created in world mode so the head pose can be logged in LOCAL space
     XrSwapchain swapchain;
     XrSwapchainImageOpenGLESKHR images[8];
     GLuint framebuffer;
@@ -191,10 +194,20 @@ bool createSession(JNIEnv* env) {
     sessionInfo.systemId = system;
     if (!check(XR(xrCreateSession)(g.instance, &sessionInfo, &g.session), "xrCreateSession")) return false;
 
+    // VIEW: the layer is locked to the head (default, legacy test card). world: LOCAL space, whose origin is the
+    // head pose at session start with -Z forward and +Y up, so the layers stay put in the room and head tracking
+    // (orientation and position) shows as real parallax / room-relative movement.
     XrReferenceSpaceCreateInfo spaceInfo{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
-    spaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+    spaceInfo.referenceSpaceType = g.world ? XR_REFERENCE_SPACE_TYPE_LOCAL : XR_REFERENCE_SPACE_TYPE_VIEW;
     spaceInfo.poseInReferenceSpace.orientation.w = 1;
     if (!check(XR(xrCreateReferenceSpace)(g.session, &spaceInfo, &g.view), "xrCreateReferenceSpace")) return false;
+    if (g.world) {
+        XrReferenceSpaceCreateInfo headInfo{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+        headInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+        headInfo.poseInReferenceSpace.orientation.w = 1;
+        if (!check(XR(xrCreateReferenceSpace)(g.session, &headInfo, &g.headSpace), "xrCreateReferenceSpace VIEW"))
+            return false;
+    }
 
     XrSwapchainCreateInfo chain{XR_TYPE_SWAPCHAIN_CREATE_INFO};
     chain.width = kWidth;
@@ -292,22 +305,61 @@ bool renderFrame(long frame) {
             release(g.swapchain, nullptr);
         }
     }
-    XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    quad.space = g.view;
-    quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-    quad.subImage.swapchain = g.swapchain;
-    quad.subImage.imageRect.extent = {kWidth, kHeight};
-    quad.pose.orientation.w = 1;
-    quad.pose.position.z = -2;
-    quad.size = {2.4f, 1.35f};
-    const XrCompositionLayerBaseHeader* layers[] = {reinterpret_cast<XrCompositionLayerBaseHeader*>(&quad)};
+    // One quad in VIEW space (default / desktop). In world mode the same test card is shown on three quads at
+    // different positions, depths and yaw angles in LOCAL space: moving the head gives true stereo parallax.
+    XrCompositionLayerQuad quads[3] = {};
+    for (int i = 0; i < 3; ++i) quads[i].type = XR_TYPE_COMPOSITION_LAYER_QUAD;
+    int quadCount = 1;
+    if (g.world && !g.desktop) {
+        struct Placement { float x, y, z, yawDeg, w, h; };
+        const Placement places[3] = {
+            {0.0f, 0.0f, -2.4f, 0.0f, 2.4f, 1.35f},     // straight ahead, 2.4 m
+            {-1.5f, 0.25f, -1.7f, 38.0f, 1.3f, 0.73f},  // left, closer, turned toward the viewer
+            {1.8f, -0.25f, -3.2f, -32.0f, 1.8f, 1.01f}, // right, farther, turned toward the viewer
+        };
+        quadCount = 3;
+        for (int i = 0; i < 3; ++i) {
+            float half = places[i].yawDeg * 0.5f * 3.14159265f / 180.0f;
+            quads[i].space = g.view;
+            quads[i].eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+            quads[i].subImage.swapchain = g.swapchain;
+            quads[i].subImage.imageRect.extent = {kWidth, kHeight};
+            quads[i].pose.position = {places[i].x, places[i].y, places[i].z};
+            quads[i].pose.orientation = {0.0f, sinf(half), 0.0f, cosf(half)};
+            quads[i].size = {places[i].w, places[i].h};
+        }
+    } else {
+        quads[0].space = g.view;
+        quads[0].eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        quads[0].subImage.swapchain = g.swapchain;
+        quads[0].subImage.imageRect.extent = {kWidth, kHeight};
+        quads[0].pose.orientation.w = 1;
+        quads[0].pose.position.z = -2;
+        quads[0].size = {2.4f, 1.35f};
+    }
+    const XrCompositionLayerBaseHeader* layers[] = {
+        reinterpret_cast<XrCompositionLayerBaseHeader*>(&quads[0]),
+        reinterpret_cast<XrCompositionLayerBaseHeader*>(&quads[1]),
+        reinterpret_cast<XrCompositionLayerBaseHeader*>(&quads[2]),
+    };
     XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
     end.displayTime = state.predictedDisplayTime;
     end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    end.layerCount = state.shouldRender ? 1 : 0;
+    end.layerCount = state.shouldRender ? static_cast<uint32_t>(quadCount) : 0;
     end.layers = layers;
     result = endFrame(g.session, &end);
-    if (frame % 300 == 0) LOGI("frame %ld, shouldRender=%d, xrEndFrame=%d", frame, state.shouldRender, result);
+    if (frame % 300 == 0) {
+        LOGI("frame %ld, shouldRender=%d, xrEndFrame=%d, quads=%d", frame, state.shouldRender, result, quadCount);
+        if (g.world) {
+            static auto locate = XR(xrLocateSpace);
+            XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+            XrResult located = locate ? locate(g.headSpace, g.view, state.predictedDisplayTime, &location) : XR_ERROR_FUNCTION_UNSUPPORTED;
+            LOGI("head pose in LOCAL: result=%d flags=0x%llx pos=(%.3f, %.3f, %.3f) quat=(%.3f, %.3f, %.3f, %.3f)",
+                 located, static_cast<unsigned long long>(location.locationFlags), location.pose.position.x,
+                 location.pose.position.y, location.pose.position.z, location.pose.orientation.x,
+                 location.pose.orientation.y, location.pose.orientation.z, location.pose.orientation.w);
+        }
+    }
     return XR_SUCCEEDED(result) || check(result, "xrEndFrame");
 }
 
@@ -335,11 +387,13 @@ void* run(void*) {
 }  // namespace
 
 extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeStart(JNIEnv* env, jobject activity,
-                                                                                 jstring runtime, jboolean desktop) {
+                                                                                 jstring runtime, jboolean desktop,
+                                                                                 jboolean world) {
     if (g.running) return;
     env->GetJavaVM(&g.vm);
     g.activity = env->NewGlobalRef(activity);
     g.desktop = desktop;
+    g.world = world;
     const char* path = env->GetStringUTFChars(runtime, nullptr);
     snprintf(g.runtime, sizeof(g.runtime), "%s", path);
     env->ReleaseStringUTFChars(runtime, path);

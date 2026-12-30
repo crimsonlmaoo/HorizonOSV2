@@ -151,6 +151,13 @@ Expect in `logcat -s FlatXr`: `xrCreateInstance: 0`, `xrCreateSession: 0`, `sess
 `frame 300, shouldRender=1, xrEndFrame=0`. In the headset: colour bars in a white frame with a moving white block, fixed to the
 head. Wear the headset, or cover the proximity sensor; the session may otherwise stay idle.
 
+`adb shell sh $S client world` starts the same test card anchored in **LOCAL** space instead of head-locked VIEW space:
+three quads at different positions/depths/yaw (centre 2.4 m ahead, one closer on the left, one farther on the right), so
+moving the head shows stereo parallax and room-relative motion. Every 300 frames it also logs
+`head pose in LOCAL: result=.. flags=0x.. pos=(..) quat=(..)` from `xrLocateSpace(VIEW, LOCAL, predictedDisplayTime)`.
+While the headset is unworn the runtime reports `flags=0x0` (pose not valid) and identity; this log is the direct check
+of whether 6DoF head tracking reaches an OpenXR client once the headset is worn.
+
 ### Test 5: Android on the head-locked screen
 
 ```powershell

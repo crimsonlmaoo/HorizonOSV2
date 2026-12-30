@@ -39,8 +39,9 @@ public final class FlatXrActivity extends Activity {
                 return;
             }
         }
-        Log.i(TAG, "runtime library: " + library);
-        nativeStart(library, getIntent().getBooleanExtra("desktop", false));
+        boolean world = getIntent().getBooleanExtra("world", false);
+        Log.i(TAG, "runtime library: " + library + (world ? " (world-locked LOCAL space)" : ""));
+        nativeStart(library, getIntent().getBooleanExtra("desktop", false), world);
     }
 
     @Override
@@ -57,7 +58,7 @@ public final class FlatXrActivity extends Activity {
         Log.i(TAG, "virtual display id: " + display.getDisplay().getDisplayId());
     }
 
-    private native void nativeStart(String runtimeLibrary, boolean desktop);
+    private native void nativeStart(String runtimeLibrary, boolean desktop, boolean world);
 
     private native void nativeStop();
 }

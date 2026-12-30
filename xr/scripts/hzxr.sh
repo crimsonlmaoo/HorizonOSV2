@@ -212,6 +212,9 @@ client)
     if [ "$2" = desktop ]; then
         am start -n com.hzos.flatxr/.FlatXrActivity --ez desktop true
         echo "the display id is in the FlatXr lines below; then: am start --display ID -n <package/activity>"
+    elif [ "$2" = world ]; then
+        # test card anchored in LOCAL space (three quads at different depths) + head pose logging: 6DoF check
+        am start -n com.hzos.flatxr/.FlatXrActivity --ez world true
     else
         am start -n com.hzos.flatxr/.FlatXrActivity
     fi
