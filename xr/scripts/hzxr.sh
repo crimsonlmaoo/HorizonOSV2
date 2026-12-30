@@ -201,6 +201,22 @@ start)
             echo "WARNING: could not resolve $RUNTIME uid; preference schema not seeded"
         fi
     fi
+    # Hand tracking: the v2.10 PreferencesService keeps system-scope values in system.db and
+    # user/crossUser-scope values in user0.db (reading only system.db showed hand_tracking_opt_in=true
+    # while the runtime still logged 'hands are not opted in' and cleared hand_tracking_enabled).
+    # seed_tracking_prefs.sql (tracking/gen_tracking_prefs_sql.py) sets hand_tracking_enabled=true in
+    # system.db, hand_tracking_opt_in=true in user0.db, and grants the runtime read access to the
+    # legacy opt-in key. Apply it before settingsserver opens the database.
+    if ! running settingsserver && [ -f "$HERE/tools/seed_tracking_prefs.sql" ] \
+        && [ -f /data/oculus/preferences/db/system.db ]; then
+        [ -f /data/oculus/preferences/db/user0.db ] || sqlite3 /data/oculus/preferences/db/user0.db \
+            "CREATE TABLE IF NOT EXISTS preference_values (key TEXT NOT NULL PRIMARY KEY, current_value TEXT);"
+        if sqlite3 /data/oculus/preferences/db/system.db < "$HERE/tools/seed_tracking_prefs.sql"; then
+            echo "applied hand-tracking preference seed (hand_tracking_enabled / hand_tracking_opt_in)"
+        else
+            echo "WARNING: hand-tracking preference seed failed"
+        fi
+    fi
     # IMemoryBrokerService/default is normally registered by stock system_server (Oculus MemoryBrokerService).
     # At boot /system/etc/init/hzxr_memorybroker.rc starts hzxr_memorybroker at early-boot; if that did not happen
     # (e.g. installed after boot), spawn it now. It must exist before trackingservice's host connection registers.

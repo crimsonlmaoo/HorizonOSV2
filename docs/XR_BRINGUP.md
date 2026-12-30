@@ -337,3 +337,13 @@ both the pill and the Library `HZOS Flat XR` tile launch FlatXr world-locked (`f
 session focused, 0 failed remaps). The v71 panels' own `PreferencesService` calls still hit the renamed
 v71/v2.10 AIDL descriptor (`enforceInterface` warnings, caught exceptions); they do not stop the UI.
 See `docs/DOCK_XR_TRACKING.md` for the flow and evidence (`evidence/xr-dock-library-coexist-log.txt`).
+
+Hand-tracking seed: `hzxr.sh start` now also applies `tools/seed_tracking_prefs.sql`, generated at stage
+time from `tracking/gen_tracking_prefs_sql.py`. It writes `hand_tracking_enabled=true` to system.db and
+`hand_tracking_opt_in=true` to `user0.db` (the v2.10 PreferencesService keeps user/crossUser values in a
+per-user DB; writing opt-in only to system.db left the runtime logging `hands are not opted in`). With the
+seed in place the runtime logs `going to hand mode since no controllers connected` / `Setting pref store
+signal to Hands expecting response from VROS` and retries every 5 s until trackingservice (VROS) answers.
+On the table the tracking engine stays `VioInitialization: Skipping: Device is static` (3DoF, no RuntimeIPC
+connection), so trackingservice only joins the runtime's RIPC broker after the headset is moved/worn;
+confirm hand enabling with a worn run (`docs/TRACKING_BRINGUP.md`).

@@ -455,6 +455,10 @@ def build_tools():
     sql, count = seed_prefs.build_sql(STAGE / "apks/VrDriver-hzos.apk")
     write(STAGE / "tools/seed_runtime_prefs.sql", sql.encode("utf-8"))
     print(f"seeded {count} runtime preference keys -> tools/seed_runtime_prefs.sql")
+    # Hand-tracking preference seed for system.db + attached user0.db (hand_tracking_enabled / opt-in).
+    tracking_seed = HERE.parent / "tracking/gen_tracking_prefs_sql.py"
+    if tracking_seed.is_file():
+        run(sys.executable, "-X", "utf8", tracking_seed, "--output", STAGE / "tools/seed_tracking_prefs.sql")
 
 
 def manifest():
