@@ -514,3 +514,10 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   stable SHA-256 entitlement_hash per row. Device-verified: Applications page shows All (19) with installed apps in both eyes
   (evidence/hzos-apps-page.png); tapping the HZOS Calculator tile launched org.hzos.apps.calculator via HZOS Shell
   (evidence/hzos-apps-page-launched-calculator.png). New hosted Library SHA-256 45e3fbd2...
+
+- 2026-12-30 (device round 7) - v71 system sounds (GPT-6 Luna xhigh agent, ui/v71-sounds/stage_sounds.py, docs/V71_SOUNDS.md):
+  staged 249 audio files under artifacts/v71-sounds/tree (51 same-category name matches, 5 cross-category, 7 alarm aliases,
+  5 NFC aliases, 181 documented same-category fallbacks to Timer/Ariel/Atria/Effect_Tick). Parent pushed all 249 to
+  /system/product/media/audio on the GSI (root remount rw /), restorecon, sha256 verified 249/249. Default tones resolve to
+  replaced rows (Orion->Atria fallback, Argon, Hassium->Timer fallback). Audible playback not listened to; fallback mappings
+  remain proposals. HZOS Shell already ships 3 v71 VrShell cues; optional hover/back/launch cues only documented.
