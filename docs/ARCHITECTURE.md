@@ -230,8 +230,10 @@ Key architecture decisions to validate in later phases (recorded as open questio
 - Build scripts/config fragment for Meta's 4.19.325 source pinned to commit `dba8278b20c9`
   (matching stock build `52371960014100150`). The stock `oculus_kona_defconfig` +
   `oculus_hollywood_defconfig` resolve exactly to the kernel's embedded config; the three base
-  DTBs rebuilt from source are byte-identical to stock. **A complete kernel has not been compiled
-  yet** (needs Android clang `r450784e` + missing WSL packages); offline checks passed.
+  DTBs rebuilt from source are byte-identical to stock. **Kernel built** in WSL with Android clang
+  `r450784e` -> `artifacts/kernel/hollywood/{Image,dtbs,dtbo.img,modules,...}`; all 27 vendor
+  modules match symbol CRCs and vermagic; stock boot image with the built kernel is at
+  `artifacts/boot/hzos-kernel-stock-ramdisk.img`. Not yet booted on the headset (test plan step 7).
 - `boot/bootimg.py`, `boot/dtbo.py`, `boot/assemble.py`: boot image v2 unpack/repack preserving
   Meta's AVB0 hash descriptor/footer and `boot_id`; bit-exact reproduction of stock and v130;
   DTB/DTBO validation. Boot profiles: `gsi` keeps legacy patches (flattened-APEX helper etc.);
@@ -244,10 +246,10 @@ Key architecture decisions to validate in later phases (recorded as open questio
   images use 386 bytes and reject bootloader-owned keys.
 - **Kernel module constraint from drivers workstream:** 27 stock vendor `.ko` files require exact
   vermagic `4.19.325-cip132-st16-g023a62479ec4` and matching symbol CRCs. Parent integration changed
-  `kernel/configs/hzos.config` to pin `CONFIG_LOCALVERSION="-cip132-st16-g023a62479ec4"` with
-  `LOCALVERSION_AUTO` off (same values as `drivers/hzos-drivers.config`, which can also be merged
-  after it). Before staging stock modules, verify the resolved release and run
-  `kernel/scripts/check_config.py kmi` + `kernel/scripts/check_modules.py` against the built tree.
+  `kernel/configs/hzos.config` pins `CONFIG_LOCALVERSION="-g023a62479ec4"` with `LOCALVERSION_AUTO`
+  off (the source tree's `localversion-*` adds `-cip132-st16`, yielding the stock release; same
+  value in `drivers/hzos-drivers.config`). With MODVERSIONS the loader compares symbol CRCs/flags;
+  the built kernel's 27 modules match stock CRCs and vermagic per `artifacts/kernel/hollywood/verification.txt`.
 - **Interfaces:** outputs kernel `Image`, `dtbs/*.dtb`, optional `dtbo.img`, boot image in
   `artifacts/`; boot shim settings via files; no dependency on device presence for offline checks.
 

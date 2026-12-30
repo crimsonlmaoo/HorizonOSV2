@@ -15,7 +15,7 @@ function hzos_check()
     fi
 
     local vendor="$T/vendor/meta/hollywood"
-    local kernel="$T/kernel/meta/hollywood"
+    local kernel="$T/kernel/qcom/kona"
     local missing=0
 
     if [ -f "$vendor/hzos-vendor.mk" ]; then

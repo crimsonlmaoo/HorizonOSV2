@@ -10,7 +10,7 @@ HZOS components and Meta's kernel source to a normal LineageOS checkout.
 | `hzos/horizon` | `horizon` in this repository |
 | `hzos/identity` | `identity` in this repository |
 | `hzos/ui/hzos-shell` | `ui/hzos-shell` in this repository |
-| `kernel/meta/hollywood` | [facebookincubator/oculus-linux-kernel](https://github.com/facebookincubator/oculus-linux-kernel), branch `oculus-quest2-kernel-master` |
+| `kernel/qcom/kona` | [facebookincubator/oculus-linux-kernel](https://github.com/facebookincubator/oculus-linux-kernel), branch `oculus-quest2-kernel-master` (path required by Meta's audio techpack symlinks) |
 
 repo cannot check out a single directory of a repository, and Soong ignores `Android.bp` files behind
 symlinks. So each HZOS directory is split to a `split/*` branch of this repository first.

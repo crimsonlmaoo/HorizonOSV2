@@ -100,7 +100,7 @@ endif
 TARGET_KERNEL_CONFIG := \
     vendor/oculus_kona_defconfig \
     vendor/oculus_hollywood_defconfig
-TARGET_KERNEL_SOURCE := kernel/meta/hollywood
+TARGET_KERNEL_SOURCE := kernel/qcom/kona
 
 # Kernel - use the output of the kernel/ workstream instead of building inline.
 # Expects Image and dtbs/*.dtb, and optionally dtbo.img.

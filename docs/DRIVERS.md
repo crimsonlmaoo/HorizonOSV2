@@ -95,11 +95,13 @@ Hollywood camera/tracking/charging/BT options, and important built-in boot/displ
 spelled out in the stock Kona defconfig text but is present in the shipped module set.
 
 At inventory time `kernel/configs/hzos.config` set `CONFIG_LOCALVERSION="-hzos"`, which would
-produce a different module vermagic from the 27 stock modules. Parent integration has since pinned
-`kernel/configs/hzos.config` to the observed stock suffix `-cip132-st16-g023a62479ec4` with
-`LOCALVERSION_AUTO` disabled (the same values as `drivers/hzos-drivers.config`). That overlay can
-still be merged after it as a guard; always require the resolved kernel release and every module's
-vermagic to equal the value above. If the kernel release cannot be made exact,
+produce a different vermagic from the 27 stock modules. Follow-up kernel build showed that the
+source tree already appends `-cip132-st16` via its `localversion-*` files, that
+`CONFIG_LOCALVERSION="-g023a62479ec4"` with `LOCALVERSION_AUTO` off produces the exact stock
+release `4.19.325-cip132-st16-g023a62479ec4`, and that with `MODVERSIONS` the module loader
+compares symbol CRCs/flags rather than blocking on a different suffix alone. Both
+`kernel/configs/hzos.config` and `drivers/hzos-drivers.config` now pin the corrected
+`-g023a62479ec4` value, and all 27 built modules match the stock symbols and vermagic. If the kernel release cannot be made exact,
 do not stage the stock modules; rebuild the matching modules from the exact source instead.
 
 The textual defconfig comparison in the JSON is not a resolved Kconfig result: values omitted from

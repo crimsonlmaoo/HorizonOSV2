@@ -140,6 +140,12 @@ the base-coding flow.
     real requires the HZOS system image rather than runtime masking.
   - Evidence: [evidence/hzos-shell-v0.2-dualeye.png](evidence/hzos-shell-v0.2-dualeye.png) and
     `artifacts/device-tests/` (ignored). Details in [docs/WORKSTREAMS.md](docs/WORKSTREAMS.md).
+  - **HZOS-built kernel boot test passed (step 7):** temporarily booted
+    `artifacts/boot/hzos-kernel-stock-ramdisk.img` (stock ramdisk + kernel compiled from Meta's
+    source with Android clang r450784e). Stock Android 14 reached `sys.boot_completed=1`;
+    `/proc/version` shows the HZOS-built kernel (`#1 SMP PREEMPT ... clang 14.0.7/r450784e`);
+    Wi-Fi HAL, audio, sensors/tracking HAL and display all running; focus on stock
+    `com.oculus.vrshell/HomeActivity`.
 - **Workstreams completed (offline/artifacts):** kernel/boot build + AVB-safe repack + first-stage
   shim; tracking/controllers/hand-tracking scaffold; drivers/kernel-module inventory; and the v71
   OTA extraction (priority staging: 71 APKs incl. `VrShell`, 51 standalone sounds + 96 APK sounds,
@@ -152,7 +158,8 @@ the base-coding flow.
   ocui.jar,oculus-system-services.jar,vros-framework.jar}` and Oculus system services must be
   integrated into the HZOS system image rather than side-loaded. HZOS Shell v0.2 stays as the
   de-Lineaged placeholder home until then.
-- **Not yet done:** HZOS AOSP system image build, compiling and booting the HZOS kernel, real
-  v71 UI/runtime integration (Oculus framework jars/services/compositor), wiring Quest
-  sounds/icons into a distributable HZOS UI, controllers/hand tracking bring-up, attestation/auth
-  validation, driver/HAL bring-up beyond the legacy v134 tracking base.
+- **Not yet done:** HZOS AOSP system image build, booting the HZOS-built kernel together with a
+  working HZOS system image, real v71 UI/runtime integration (Oculus framework
+  jars/services/compositor), wiring Quest sounds/icons into a distributable HZOS UI,
+  controllers/hand tracking bring-up, attestation/auth validation, driver/HAL bring-up beyond
+  the legacy v134 tracking base.

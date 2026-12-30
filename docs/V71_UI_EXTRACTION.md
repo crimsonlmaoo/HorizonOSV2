@@ -226,6 +226,26 @@ HorizonCompat scaffold does not supply the RDK, platform provider/service packag
 framework JARs. Keep v71 UI behavior as the reference; use Android 14-matched framework/service
 interfaces and audit signature permissions before trying the current APK set on the GSI.
 
+### Browseable `Sounds` folder
+
+`artifacts/v71-ui/Sounds/` contains 436 extracted audio files: 230 from v71 and 206 from v2.10.
+433 files matched known audio extensions; 3 extensionless members matched audio signatures and
+audio-related path hints. The pass scans standalone audio extensions in all five partitions and
+every APK, ZIP, and JAR in both images, including archives omitted by the priority UI stage. Each
+build has its own folder; standalone files mirror their partition paths and archive sounds keep
+their archive/member paths.
+`README.txt` explains the layout and `manifest.json` records source path, size, SHA-256, and
+detection method.
+
+Recreate it with:
+
+```powershell
+python -u -X utf8 ui\v71-port\extract_all_sounds.py `
+  --manifest H:\HZOSV2\artifacts\v71-ui\51203760112800150\manifest.json `
+  --manifest H:\HZOSV2\artifacts\v71-ui\52371960014100150\manifest.json `
+  --output H:\HZOSV2\artifacts\v71-ui\Sounds --replace
+```
+
 ## Running stock APKs on the Android 14 GSI
 
 Treat running Meta APKs as an integration experiment, not as a drop-in launcher replacement.

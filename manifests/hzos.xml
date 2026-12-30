@@ -29,6 +29,7 @@
        commit is "Oculus Quest 2 kernel project build: 5237196.1410.150", which is
        stock build 52371960014100150. The modules in the stock vendor image only
        load on a matching kernel, so update this together with the stock build. -->
-  <project path="kernel/meta/hollywood" name="facebookincubator/oculus-linux-kernel" remote="meta-oss" revision="dba8278b20c9b22d8e90db5ce03825fb6238e4d2" upstream="refs/heads/oculus-quest2-kernel-master" clone-depth="1" />
+  <!-- Path kernel/qcom/kona is required by Meta's audio techpack symlinks (core.h). -->
+  <project path="kernel/qcom/kona" name="facebookincubator/oculus-linux-kernel" remote="meta-oss" revision="dba8278b20c9b22d8e90db5ce03825fb6238e4d2" upstream="refs/heads/oculus-quest2-kernel-master" clone-depth="1" />
 
 </manifest>

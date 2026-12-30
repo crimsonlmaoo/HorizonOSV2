@@ -4,8 +4,8 @@ Builds the Quest 2 kernel (4.19.325) from Meta's published source,
 [facebookincubator/oculus-linux-kernel](https://github.com/facebookincubator/oculus-linux-kernel), branch
 `oculus-quest2-kernel-master`. Background is in [docs/KERNEL_BOOT.md](../docs/KERNEL_BOOT.md).
 
-**Status:** configuration and device trees build, and the three base DTBs are identical to the ones in the
-stock boot image. No complete kernel has been built yet.
+**Status:** the kernel builds, all 27 stock vendor modules match it, and the three base DTBs are identical to
+the ones in the stock boot image. It has not been booted.
 
 | Path | Purpose |
 |---|---|
@@ -21,7 +21,7 @@ stock boot image. No complete kernel has been built yet.
 
 ## Setup
 
-In Linux or WSL2, on a case-sensitive file system, with 10 GB or more free (a full build has not been measured):
+In Linux or WSL2, on a case-sensitive file system, with 10 GB free:
 
 ```bash
 sudo apt install build-essential flex bison bc perl python3 git libssl-dev libelf-dev dwarves
@@ -41,7 +41,7 @@ kernel\scripts\build.ps1                 # uses the clone in H:\oculus-linux-ker
 ```
 
 ```bash
-kernel/scripts/build.sh                  # fetches the pinned commit from GitHub
+kernel/scripts/build.sh                  # fetches the pinned commit from GitHub, about 45 minutes
 kernel/scripts/build.sh --clone /path/to/oculus-linux-kernel
 kernel/scripts/build.sh --stage dtbs     # device trees only, about two minutes
 kernel/scripts/build.sh --stock-config   # without the HZOS options

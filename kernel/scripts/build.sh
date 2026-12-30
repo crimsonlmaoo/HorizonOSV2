@@ -124,7 +124,8 @@ if [ -n "$source_dir" ]; then
     tree=$(cd "$source_dir" && pwd)
     source_name="tree $tree"
 else
-    tree=$work/src-$commit
+    # Symlinks in techpack/audio only resolve if the tree is at <root>/kernel/qcom/kona.
+    tree=$work/src-$commit/kernel/qcom/kona
     source_name="commit $commit"
     if [ -d "$tree" ]; then
         note "using $tree"
@@ -145,6 +146,8 @@ else
 fi
 grep -q $'\r' "$tree/scripts/setlocalversion" && die "$tree has CRLF line endings; use --clone or --source-tar"
 [ -L "$tree/scripts/dtc/include-prefixes/arm64" ] || die "$tree has no symlinks; use --clone or --source-tar"
+[ -e "$tree/techpack/audio/soc/core.h" ] ||
+    die "$tree/techpack/audio/soc/core.h is a dangling link; the tree has to be in a directory kernel/qcom/kona"
 [ "$stage" = source ] && { note "source ready in $tree"; exit 0; }
 
 # --- configuration ---------------------------------------------------------------------------

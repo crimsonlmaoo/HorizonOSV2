@@ -19,7 +19,7 @@ pushed by children; the parent reviews, commits locally and pushes to the privat
 | Tracking, controllers + hand tracking | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `tracking/**`, `docs/TRACKING.md` | Completed (offline + GSI health check by parent) |
 | Drivers + kernel module inventory | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `drivers/**`, `docs/DRIVERS.md` | Completed (verified offline) |
 | GSI image surgery + v71 runtime injection (follow-up) | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `image/**`, `docs/IMAGE_SURGERY.md`, `artifacts/gsi/**` | Running |
-| Kernel compile in WSL (follow-up) | Claude Opus 5.6, effort **high** (`claudeAgent`, continued thread) | `kernel/**`, `boot/**`, `docs/KERNEL_BOOT.md` | Running |
+| Kernel compile in WSL (follow-up) | Claude Opus 5.6, effort **high** (`claudeAgent`, continued thread) | `kernel/**`, `boot/**`, `docs/KERNEL_BOOT.md` | Completed build (all 27 vendor modules match; boot test pending) |
 | Current-stock v2.10 extraction + comparison (follow-up) | GPT-6 Luna, reasoningEffort **xhigh** (`codex`, continued thread) | `ui/v71-port/**`, `docs/V71_UI_EXTRACTION.md` | Completed (verified by parent) |
 
 Delegation links:
@@ -232,6 +232,34 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   payload-dumper-go child had to be killed after writing files (idle workers), ext4 reader
   staged fine; no headset I/O. This reinforces that VrShell needs platform classes/service
   plumbing in a real HZOS image, not only a side-loaded APK.
+
+- 2026-12-30 — **Kernel compile completed** (Claude Opus 5.6 follow-up; 42-minute clean WSL build).
+  Outputs in ignored `artifacts/kernel/hollywood/`: `Image` (30,437,392 bytes, SHA-256
+  `6ef00a14...411ebf04`), three base DTBs (identical to stock), `dtbo.img` (1,215,312 bytes),
+  27 modules, `config`, `System.map`, `Module.symvers`, `build-info.txt`, `build.log.gz`,
+  `verification.txt`. Also `artifacts/boot/hzos-kernel-stock-ramdisk.img` (stock boot image with
+  the built kernel swapped; `bootimg.py verify` passes). Android clang `r450784e`; every check
+  passes: all 27 built modules carry the stock vermagic, every symbol CRC imported by stock
+  modules matches, all `hzos.config` lines applied, 7 differing symbols none in kernel headers,
+  base DTBs byte-identical to stock. No headset boot of the new kernel yet (test plan step 7).
+  **Corrections integrated by parent:** source tree already appends `-cip132-st16` via
+  `localversion-*`, so `kernel/configs/hzos.config` and `drivers/hzos-drivers.config` now use
+  `CONFIG_LOCALVERSION="-g023a62479ec4"` + `LOCALVERSION_AUTO` off; `build.sh` unpacks the tree to
+  `/home/user/.cache/hzos-kernel/...` or a path ending `kernel/qcom/kona` because Meta audio
+  techpack symlinks only resolve there; parent updated `manifests/hzos.xml`,
+  `manifests/README.md`, `device/meta/hollywood/BoardConfig.mk` (`TARGET_KERNEL_SOURCE :=
+  kernel/qcom/kona`) and `vendor/meta/hollywood/vendorsetup.sh`; `docs/DRIVERS.md` and
+  `docs/KERNEL_BOOT.md` corrected re: MODVERSIONS ignoring the release suffix and comparing CRCs.
+
+- 2026-12-30 — **Device test — HZOS-built kernel (test plan step 7): PASS.** Parent temporarily
+  `fastboot boot`ed `artifacts/boot/hzos-kernel-stock-ramdisk.img` (stock boot ramdisk + kernel
+  built from Meta 4.19.325 source with Android clang r450784e) from script; stock Android 14
+  reached `bc=1` in ~16 s. `/proc/version`: `Linux version 4.19.325-cip132-st16-g023a62479ec4
+  (hzos@hzos) ... clang version 14.0.7 ... #1 SMP PREEMPT Tue Dec 29 21:33:07 CST 2026`;
+  Wi-Fi HAL (`vendor.oculus.wifi-hal-1-0=running`), `vendor.oculus.sensors-hal-1-0=running`,
+  `trackingservice=running`, `audioserver=running`, Display State=ON, focus
+  `com.oculus.vrshell/HomeActivity` on stock Horizon OS. Evidence:
+  `artifacts/device-tests/kernel-test-step7.txt`. No flash; reboot returns to stock kernel.
 
 ## Integration contract
 

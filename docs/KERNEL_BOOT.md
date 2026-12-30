@@ -4,7 +4,7 @@ How the Quest 2 (`hollywood`) boots, how HZOS builds its kernel and boot image, 
 later. Usage is in [kernel/README.md](../kernel/README.md), [boot/README.md](../boot/README.md) and
 [boot/init/README.md](../boot/init/README.md).
 
-**Status:** checked offline only. No image or kernel from `kernel/` or `boot/` has run on a headset.
+**Status:** the kernel is built and all 27 stock vendor modules match it. On 2026-12-30 the parent booted the built kernel with the stock ramdisk on stock Meta Android 14 (test step 7): `sys.boot_completed=1`, Wi-Fi HAL / audio / sensors / tracking HAL / display all running. GSI and HZOS-image boots with this kernel are still pending.
 "Measured" below means read from local dumps or from logs of the legacy GSI boots.
 
 ## Kernel
@@ -35,7 +35,7 @@ from AOSP and are not used for this device.
 
 | Change | Reason |
 |---|---|
-| `LOCALVERSION="-cip132-st16-g023a62479ec4"`, `LOCALVERSION_AUTO` off | Keeps the exact stock release suffix required by the 27 prebuilt vendor modules (`wlan.ko`, audio `*_dlkm.ko`, ...). A custom suffix such as `-hzos` breaks module loading until all modules are rebuilt in-tree. |
+| `LOCALVERSION="-g023a62479ec4"`, `LOCALVERSION_AUTO` off | Same `uname -r` as stock. The source tree adds `-cip132-st16` itself, so the setting must not repeat it. |
 | BBR, `sch_fq`, `sch_fq_codel` | Available for wireless streaming experiments. CUBIC stays the default. |
 
 The remaining lines pin stock values, so that a source update cannot drop them unnoticed. Scheduler, thermal
@@ -57,6 +57,29 @@ Findings that affect other parts of HZOS:
 Wi-Fi and audio are modules in the stock vendor partition. They are checked against the CRC of every kernel
 symbol they use, so an option that changes a shared structure stops them from loading. `check_modules.py`
 compares them with a finished build. `check_config.py kmi` warns before the build.
+
+With `MODVERSIONS`, the loader compares the CRCs and the flags after the release in the vermagic, but not the
+release itself (`same_magic()` in `kernel/module.c`). A different suffix alone would not stop a module.
+
+### Build result
+
+Built on 2026-12-29 from `dba8278b20c9` with the pinned clang and `hzos.config`, in 42 minutes on 8 threads:
+
+| Check | Result |
+|---|---|
+| Release | `4.19.325-cip132-st16-g023a62479ec4` |
+| Stock vendor modules (`check_modules.py`) | 27 of 27 match: every symbol CRC and the vermagic flags |
+| Module set | The same 27 modules as in the stock vendor partition |
+| Configuration | Differs from stock in 7 symbols, none of them used in kernel headers |
+| Base DTBs | Identical to the stock boot image |
+
+This shows that the modules will be accepted. It does not show that the kernel boots.
+
+Meta's audio techpack has symlinks that only resolve if the tree is at `<root>/kernel/qcom/kona`. In any other
+place the build fails at `pinctrl-lpi.c` with `'core.h' file not found`. `build.sh` uses that path, and the
+manifest (`manifests/hzos.xml`), `BoardConfig.mk` and `vendorsetup.sh` were updated by the parent to place the
+source at `kernel/qcom/kona` as well. `HZOS_PREBUILT_KERNEL_DIR` remains the alternative for using the
+already-built outputs in `artifacts/kernel/hollywood/`.
 
 ## Boot chain
 
@@ -195,8 +218,8 @@ One change per step. Go on only after a result as expected.
 | 8 | Own kernel, `gsi` | one-shot | Like step 4 |
 | 9 | `hzos` with an HZOS system image | one-shot | First HZOS boot |
 
-- Steps 6 and 7 need `check_modules.py` to pass first. Build their image with `bootimg.py repack`, using
-  `--kernel` and one `--dtb` per file.
+- Steps 6 and 7 need `check_modules.py` to pass first. Build their image with `bootimg.py repack --kernel`.
+  The DTBs of the template can stay, because the built ones are identical.
 - `fastboot boot` often reports `Too many links` although the image started. Wait 120 seconds before anything
   else, and do not repeat the command in a loop.
 - Save `dmesg` and `/dev/hzos/status` after every step. After a failed one, look for
@@ -207,7 +230,9 @@ One change per step. Go on only after a result as expected.
 
 ## Open points
 
-- No full kernel build yet. It needs the pinned clang, and then `check_modules.py`.
+- Step 7 (built `hzos.config` kernel, stock ramdisk, DSU off, stock system) booted successfully on
+  2026-12-30: `/proc/version` shows HZOS-built Linux 4.19.325-cip132-st16-g023a62479ec4, bc=1,
+  Wi-Fi/sensors/audio/display up, stock HomeActivity focused. Steps 6, 8 and 9 are still pending.
 - The `ptrace` handoff worked in Linux 6.18 namespaces, not yet with a real PID 1 on 4.19. Step 4 tests it.
 - The overlay requires permissive SELinux. Moving to enforcing means carrying the changes in HZOS partitions.
 - The patched vendor SELinux files were made for the LineageOS GSI. An HZOS image with a different platform
