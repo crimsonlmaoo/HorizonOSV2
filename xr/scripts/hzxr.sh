@@ -249,7 +249,9 @@ start)
     mkdir -p /data/misc/mrsystemservice
     chmod 0775 /data/misc/mrsystemservice
     chown system:system /data/misc/mrsystemservice
-    spawn mrsystemservice $SYSEXT/bin/hzxr_mrsystemservice
+    # libmrengine.so (dlopen'ed, hosts MrSystemServiceIPCServer) and libperfetto_telemetry.so are too large for the
+    # full system_ext image; they are pushed to $HERE/hzlibs under /data and found first through LD_LIBRARY_PATH.
+    spawn mrsystemservice env LD_LIBRARY_PATH=$HERE/hzlibs:$SYSEXT/lib64:/system/lib64:/vendor/lib64 $SYSEXT/bin/hzxr_mrsystemservice
     dumpsys deviceidle whitelist +$RUNTIME >/dev/null
     input keyevent KEYCODE_WAKEUP # the compositor waits for a vsync, which an idle display does not produce
     logcat -c
