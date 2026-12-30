@@ -22,6 +22,12 @@ def needed(path):
         return [t.needed for t in ELFFile(handle).get_section_by_name(".dynamic").iter_tags("DT_NEEDED")]
 
 
+def staged_elf(name):
+    """Patched roots can be libraries (lib64) or daemon binaries (bin), e.g. hzxr_mrsystemservice."""
+    path = LIB / name
+    return path if path.exists() else STAGE / "system_ext" / "bin" / name
+
+
 @unittest.skipUnless(LIB.is_dir(), "run xr/stage.py first")
 class StageTest(unittest.TestCase):
     def test_everything_links(self):
@@ -31,7 +37,7 @@ class StageTest(unittest.TestCase):
     def test_patched_libraries_keep_their_size_and_gain_the_shim(self):
         report = json.loads((STAGE.parent / "link_report.json").read_text())
         for name, extra in report["patched"].items():
-            self.assertLessEqual(set(extra), set(needed(LIB / name)), name)
+            self.assertLessEqual(set(extra), set(needed(staged_elf(name))), name)
 
     def test_surface_vtables_have_the_stock_shape(self):
         """SurfaceManager has 3 slots and ClientSurface 6, each behind a null offset-to-top and typeinfo."""
