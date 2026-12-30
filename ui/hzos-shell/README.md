@@ -1,7 +1,7 @@
 # HZOS Shell
 
-`org.hzos.shell` is the home app of the HZOS image. It shows the real v71 Library panel, and the real v71 Settings and
-Quick settings panels, once per eye. It uses only Android framework APIs and has no Maven dependencies.
+`org.hzos.shell` is the home app of the HZOS image. It shows the real v71 Library panel, Settings and Quick settings once
+per eye, with the genuine v71 AnytimeUI Navigator dock as a persistent bottom bar. It uses Android framework APIs only.
 
 The panels are separate v71 APKs, built by [`ui/hzos-panel-host`](../hzos-panel-host). Without them HZOS Shell shows a
 recovery card and a list of Android apps. See [docs/V71_SHELL_HOST.md](../../docs/V71_SHELL_HOST.md) for how hosting works,
@@ -14,6 +14,7 @@ the test steps and what has been verified.
 | `PanelWire` | The panel's text protocol; no Android classes, tested on the PC |
 | `V71Panel` | Known panels and `systemux://` routes |
 | `PanelView`, `PanelKeyboard` | Panel pixels and pointer, text input |
+| `DockGeometry` | Bottom placement and pointer mapping for Anytime's cropped layer |
 | `EnvironmentView`, `UiSounds` | v71 skybox and sounds |
 
 ## Build on Windows

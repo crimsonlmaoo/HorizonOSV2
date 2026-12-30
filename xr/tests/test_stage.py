@@ -77,6 +77,19 @@ class StageTest(unittest.TestCase):
             elfpatch.patch_code(data, 0x7CAC, bytes.fromhex("081200b4"), bytes(4))
         elfpatch.patch_code(data, 0x7CAC, bytes.fromhex("90000014"), bytes(4))
 
+    def test_runtime_service_starts_through_the_async_factory(self):
+        stock, ours = "androidx.core.app.CoreComponentFactory", "com.hzos.xr.app.AsyncRuntimeAppFactory"
+        with zipfile.ZipFile(STAGE / "apks" / "VrDriver-hzos.apk") as archive:
+            manifest = archive.read("AndroidManifest.xml")
+            self.assertNotIn(stock.encode("utf-16le"), manifest)
+            self.assertIn(ours.encode("utf-16le"), manifest)
+            names = sorted(n for n in archive.namelist() if n.startswith("classes") and n.endswith(".dex"))
+            self.assertEqual(names, ["classes.dex", "classes2.dex", "classes3.dex", "classes4.dex"])
+            # Defined once: the stub must not shadow the real service.
+            owners = [n for n in names if b"nativeInitVrRuntimeService" in archive.read(n)]
+            self.assertEqual(owners, ["classes.dex"])
+            self.assertIn(ours.replace(".", "/").encode(), archive.read("classes4.dex"))
+
     def test_suffix_rejects_unknown_names(self):
         with self.assertRaises(ValueError):
             elfpatch.suffix((LIB / "log.so").read_bytes(), "not-there.so")

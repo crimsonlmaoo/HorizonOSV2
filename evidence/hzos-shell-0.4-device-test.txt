@@ -1,0 +1,33 @@
+HZOS Shell 0.4 + v71 AnytimeUI Navigator dock as the persistent main bar - device test (2026-12-30)
+
+Headset: Quest 2, GSI LineageOS 21 Android 14 via one-shot DSU + temporary fastboot boot of
+artifacts/boot/hzos-kernel-diagnostic-gsi.img (kernel "(hzos@hzos)", bc=1 in ~22 s).
+Installed: HZOS Shell 0.4 (ui/hzos-shell/build/hzos-shell-debug.apk, sha256 7b1b9a39...),
+SystemUX-v71-hosted.apk (sha256 ca7b55d0...), LibraryPanelApp-v71-hosted.apk, SettingsPanelApp-v71-hosted.apk,
+10 HZOS sample apps. com.oculus.vrshell disabled, persist.oculus.guardian_disable=1.
+
+PASS - HZOS Shell 0.4 starts the real v71 AnytimeUI dock at startup together with the real v71 Library:
+  HzosShell: panes=2 display=3664x1920 panel=Rect(202, 437 - 1629, 1329) dpi=223
+  HzosPanel: LIBRARY configure 3 1024 640 0 0 4680 / layerResize #main 1427 892 / layerVisibility #main 1 / loading complete
+  HzosPanel: ANYTIME configure 3 0 0 0 0 4680 / layerResize #main 1115 89 / layerVisibility #main 1
+  Both panels stay connected in the same Shell process; no crash buffer entries.
+  Screenshot with cmd uimode night yes: evidence/hzos-shell-0.4-anytime-dock.png - dark v71 Library in both eyes
+  over the v71 ShellEnv skybox, and the authentic v71 Navigator dock at the bottom of BOTH eye panes:
+  avatar circle, clock "2:44" + Wi-Fi + battery capsule, bell, dotted-circle control, coloured app tiles
+  (Library blue, Store orange, Camera pink, Browser purple) and the apps-grid tile. No HZOS-drawn switcher strip
+  is shown while the dock is healthy.
+  Without night mode (GSI default light) the panels/dock render in the light v71 theme:
+  evidence/hzos-shell-0.4-anytime-dock-light.png.
+  Note: `cmd uimode night yes` did not survive one GSI boot; re-run it after boot for the dark theme.
+
+PASS - dock touch routing:
+  input tap 1346 1840 on the blue Library/Explore tile produced on the |Issued on the ANYTIME panel socket:
+    HzosPanel: ANYTIME > audio playSpatial hover1 ...
+    HzosPanel: ANYTIME > audio playSpatial selectTaskbar ...
+    HzosPanel: ANYTIME > launch {"componentName":"com.oculus.explore","timestamp":...,"skipDestinationUi":false,...}
+  HZOS Shell routed it: ShellActivity.onPanelCommand -> launch -> openApp -> start(com.oculus.explore); the app is not
+  installed on the GSI so ActivityNotFoundException was logged as a warning (no crash). Audio hover/select sounds from
+  the dock are received and logged.
+
+Not yet verified on device: other dock tiles (Store/Browser/Settings apps-grid) launching their targets; Settings and
+Quick settings panels opened from the dock's launch routes.

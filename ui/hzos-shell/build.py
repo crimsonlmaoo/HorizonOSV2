@@ -142,7 +142,7 @@ def main() -> int:
     link_command = [str(aapt2), "link", "-o", str(unsigned), "-I", str(android_jar),
          "--manifest", str(manifest), "--java", str(linked_java),
          "--min-sdk-version", "29", "--target-sdk-version", "34",
-         "--version-code", "3", "--version-name", "0.3", "--auto-add-overlay",
+         "--version-code", "4", "--version-name", "0.4", "--auto-add-overlay",
          *resource_archives]
     run(link_command)
 

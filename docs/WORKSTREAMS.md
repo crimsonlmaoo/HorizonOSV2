@@ -461,3 +461,17 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
 - 2026-12-30 - In progress (subagents): ui/hzos-anytime AnytimeUI Navigator dock hosting + standalone host
   test (GPT-6 Luna xhigh); xr/ + docs/XR_BRINGUP.md XR runtime bring-up from the headset's v2.10 /odm runtime
   (Claude Opus 5.6 high, one Claude agent only because of the user's 5-hour quota).
+
+- 2026-12-30 (device round 3) - Real v71 AnytimeUI Navigator dock integrated into HZOS Shell 0.4 (GPT-6 Luna xhigh
+  agent) and device-verified: Shell starts Library + AnytimeUI panels together, dock drawn at the bottom of both eye
+  panes (evidence/hzos-shell-0.4-anytime-dock.png), old HZOS strip hidden, dock touch -> ANYTIME audio + launch
+  command -> ShellActivity openApp/start verified (com.oculus.explore not installed -> warning only).
+  HZOS Shell 0.4 APK sha256 7b1b9a39...; SystemUX-v71-hosted ca7b55d0...; docs V71_ANYTIME_BAR/V71_SHELL_HOST/UI_PORT.
+- 2026-12-30 (device round 3) - XR runtime: async onCreate (VrDriver-hzos appComponentFactory hook) avoids the 20 s
+  service ANR; the v2.10 runtime initializes CompositorServer and SurfaceFlinger lists vr_compositor_3664x1920,
+  vr_compositor_protected_3664x1920, vr_compositor_with_depth_test_3664x1920. Init thread then blocks waiting for
+  the missing `interoperable_volumetric_window` system service (VolumetricWindowManagerImpl::getService(); first run
+  SIGABRT by DeadlockObserver after 30 s). v2.10 PreferencesService was exiting on stale prefs DB
+  (`Upgrading PrefStore to latest version failed: table preferences_bk has 7 columns but 8 values were supplied`);
+  wiping /data/oculus/preferences/db/*.db + fresh .hzxr starts it cleanly (PreferencesService found).
+  Next: stub binder for interoperable_volumetric_window, rerun hzxr.sh start + client (FlatXr OpenXR test card).

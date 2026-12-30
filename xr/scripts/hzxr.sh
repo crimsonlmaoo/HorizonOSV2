@@ -143,19 +143,23 @@ start)
     # The v2.10 preferences daemon checks PermissionCache::checkCallingPermission; preload our
     # shim so it recognises the named runtime process (com.oculus.vrruntimeservice) as
     # com.oculus.systemdriver instead of denying READ_SETTINGS.
-    spawn settingsserver env LD_PRELOAD=$SYSEXT/lib64/log.so $SYSEXT/bin/hzxr_settingsserver; wait_service PreferencesService
+    spawn settingsserver env LD_PRELOAD=$SYSEXT/lib64/log.so:$SYSEXT/lib64/hzxr_prefs.so $SYSEXT/bin/hzxr_settingsserver; wait_service PreferencesService
     spawn vrfocusserver $SYSEXT/bin/hzxr_vrfocusserver;                 wait_service vrfocus
     java_tool ipchelper RuntimeIpcHelper;                               wait_service runtimeipchelper
     spawn vrdevice $SYSEXT/bin/hzxr_vrdevicemanagerserver;              wait_service vrdevice
     spawn runtimeipcbroker $SYSEXT/bin/hzxr_runtimeipcbroker
     wait_service oculus.internal.IRuntimeIpcBroker/default || { tail -5 "$HERE/runtimeipcbroker.log"; exit 1; }
     dumpsys deviceidle whitelist +$RUNTIME >/dev/null
-    # NOTE: starting through FlatXr's background receiver (StartRuntimeReceiver) would get the
-    # 200 s background service timeout instead of the 20 s foreground timeout, but Android refuses
-    # startService from the receiver ("Not allowed to start service ... not exported from uid 10185").
-    # With hide_error_dialogs=1 the 20 s ANR no longer kills the service before nativeInit finishes.
+    input keyevent KEYCODE_WAKEUP # the compositor waits for a vsync, which an idle display does not produce
+    logcat -c
     am start-service -n $SERVICE
-    sleep 5
+    # Native init takes about 23 s, on its own thread (AsyncRuntimeAppFactory).
+    i=0
+    while [ $i -lt 60 ] && ! logcat -d -s HzosXrRuntime | grep -q finished; do
+        sleep 1; i=$((i + 1))
+        [ $i -gt 3 ] && [ -z "$(pidof com.oculus.vrruntimeservice)" ] && { echo "the runtime process died"; break; }
+    done
+    logcat -d -s HzosXrRuntime | tail -2
     exec sh "$0" status
     ;;
 
@@ -180,7 +184,7 @@ status)
     echo "com.oculus.vrruntimeservice pid: ${pid:-none}"
     service list | grep -iE 'PreferencesService|vrfocus|vrdevice|runtimeipc|tracking'
     echo "layers:"; dumpsys SurfaceFlinger --list | grep -iE 'vr_compositor|hzos_flat' || echo "  no vr_compositor layer"
-    logcat -d -s HzosXrSurface HzosXrShim OsSdk RuntimeIpcManager RuntimeIpcBroker VrRuntimeService | tail -30
+    logcat -d -s HzosXrRuntime HzosXrSurface OsSdk RuntimeIpcManager RuntimeIpcBroker VrRuntimeService | tail -30
     ;;
 
 stop)

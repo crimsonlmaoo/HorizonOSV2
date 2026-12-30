@@ -32,6 +32,11 @@
         <package android:name="com.oculus.panelapp.library" />
         <package android:name="com.oculus.panelapp.settings" />
         <package android:name="com.oculus.systemux" />
+        <package android:name="com.oculus.store" />
+        <package android:name="com.oculus.browser" />
+        <package android:name="com.oculus.gallery" />
+        <package android:name="com.oculus.people" />
+        <package android:name="com.oculus.socialplatform" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

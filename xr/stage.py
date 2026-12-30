@@ -69,6 +69,7 @@ CODE_PATCHES = {
     # package_native service" branch (cbz x8 -> b), which leaves the version empty and carries on.
     "hzxr_runtimeipcbroker": [(0x7CAC, bytes.fromhex("081200b4"), bytes.fromhex("90000014"))],
 }
+STOCK_FACTORY, ASYNC_FACTORY = "androidx.core.app.CoreComponentFactory", "com.hzos.xr.app.AsyncRuntimeAppFactory"
 EVENT_FLAG = "_ZN7android8hardware9EventFlag15createEventFlagEilPPS1_"
 
 
@@ -183,6 +184,7 @@ def build_libs():
     compile_native([HERE / "shim/xrshim.cpp"], shim, f"-Wl,-soname,{SHIM}",
                    f"-Wl,--version-script={HERE / 'shim/xrshim.map'}", "-llog", "-Wl,--unresolved-symbols=ignore-all",
                    "-Wl,--no-as-needed", needed_stubs("libutils.so"), needed_stubs("libbinder.so"))
+    compile_native([HERE / "shim/prefs.cpp"], tree / "lib64/hzxr_prefs.so", "-Wl,-soname,hzxr_prefs.so", "-llog", "-ldl")
     shim_exports = Elf(shim.read_bytes()).exports
     write(tree / "lib64" / FMQ, elfpatch.set_soname(images.read("system/system/lib64/libfmq.so"), FMQ))
     files[STOCK_OSNDK] = elfpatch.set_soname(files.pop("libosndk.lazy.so"), STOCK_OSNDK)
@@ -306,7 +308,13 @@ def build_vrdriver():
                 continue
             entry = zipfile.ZipInfo(info.filename, info.date_time)
             entry.compress_type = info.compress_type
-            out.writestr(entry, source.read(info))
+            data = source.read(info)
+            if info.filename == "AndroidManifest.xml":
+                old, new = STOCK_FACTORY.encode("utf-16le"), ASYNC_FACTORY.encode("utf-16le")
+                if data.count(old) != 1 or len(old) != len(new):
+                    raise SystemExit("cannot replace appComponentFactory in the VrDriver manifest")
+                data = data.replace(old, new)
+            out.writestr(entry, data)
         # Stock resolves these from BOOTCLASSPATH, which the GSI does not extend. The boot loader is asked
         # first, so classes the GSI already has keep winning.
         index = 2
@@ -315,6 +323,9 @@ def build_vrdriver():
             for name in sorted(n for n in archive.namelist() if n.endswith(".dex")):
                 out.writestr(zipfile.ZipInfo(f"classes{index}.dex"), archive.read(name), zipfile.ZIP_DEFLATED)
                 index += 1
+        dex = build_dex([HERE / "runtime/AsyncRuntimeAppFactory.java"], "runtime",
+                        sorted((HERE / "runtime/stubs").rglob("*.java")))
+        out.write(dex, f"classes{index}.dex", zipfile.ZIP_DEFLATED)
     sign(unsigned, STAGE / "apks/VrDriver-hzos.apk")
 
 
@@ -350,15 +361,19 @@ def build_apk(manifest, output, dex=None, libs=()):
     sign(unsigned, output)
 
 
-def build_dex(sources, name):
-    classes, output = WORK / f"{name}-classes", WORK / f"{name}-dex"
-    for path in (classes, output):
+def build_dex(sources, name, stubs=()):
+    """STUBS are compiled against but left out of the dex."""
+    classes, output, stub_classes = (WORK / f"{name}-{kind}" for kind in ("classes", "dex", "stubs"))
+    for path in (classes, output, stub_classes):
         shutil.rmtree(path, ignore_errors=True)
         path.mkdir(parents=True)
-    run("javac", "-nowarn", "-source", "11", "-target", "11", "-encoding", "utf-8", "-cp", ANDROID_JAR, "-d", classes,
-        *sources, stderr=subprocess.DEVNULL if os.environ.get("QUIET") else None)
+    for files, target in ((stubs, stub_classes), (sources, classes)):
+        if files:
+            run("javac", "-nowarn", "-source", "11", "-target", "11", "-encoding", "utf-8", "-cp",
+                f"{ANDROID_JAR}{os.pathsep}{stub_classes}", "-d", target, *files,
+                stderr=subprocess.DEVNULL if os.environ.get("QUIET") else None)
     run("java", "-cp", BUILD_TOOLS / "lib/d8.jar", "com.android.tools.r8.D8", "--min-api", "29", "--lib", ANDROID_JAR,
-        "--output", output, *classes.rglob("*.class"))
+        "--classpath", stub_classes, "--output", output, *classes.rglob("*.class"))
     return output / "classes.dex"
 
 
@@ -375,7 +390,7 @@ def build_apks():
         fetch(OPENXR_URL.format(header), include / "openxr" / header)
     library = WORK / "libflatxr.so"
     compile_native([HERE / "flatxr/flatxr.cpp"], library, "-I", include, "-llog", "-lEGL", "-lGLESv3", "-landroid", "-ldl")
-    dex = build_dex([HERE / "flatxr/FlatXrActivity.java", HERE / "flatxr/StartRuntimeReceiver.java"], "flatxr")
+    dex = build_dex([HERE / "flatxr/FlatXrActivity.java"], "flatxr")
     build_apk(HERE / "flatxr/AndroidManifest.xml", STAGE / "apks/FlatXr.apk", dex, [library])
 
 

@@ -1,7 +1,6 @@
 package org.hzos.shell;
 
 import android.app.Activity;
-import android.app.ActivityOptions;
 import android.app.UiModeManager;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -42,7 +41,7 @@ import java.util.List;
  * HZOS home: the real v71 Library panel, with the real v71 Settings and Quick settings panels.
  *
  * The panels are the v71 apps themselves, hosted through {@link PanelSession}. HZOS only adds what
- * VrShell would otherwise provide around them: the backdrop, a switcher strip and a recovery card.
+ * VrShell would otherwise provide around them: the backdrop, persistent Navigator dock, switcher and recovery card.
  *
  * The headset's 3664x1920 panel feeds the left lens from its left half and the right lens from its
  * right half, so everything is shown once per half. An ordinary display gets one pane.
@@ -54,10 +53,6 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
     private static final String TAG = "HzosShell";
     private static final ComponentName DEVICE_SETUP = new ComponentName("com.oculus.systemux",
             "com.oculus.panelapp.devicepairing.DevicePairingActivity");
-    private static final ComponentName NAVIGATOR_BAR = new ComponentName("com.oculus.panelapp.library",
-            "com.oculus.navigator.app.SystemBarActivity");
-    private static final int NAVIGATOR_BAR_WIDTH = 1794;
-    private static final int NAVIGATOR_BAR_HEIGHT = 82;
 
     /** Share of one eye's width the panel covers; wider panels blur towards the lens edge. */
     private static final float PANEL_WIDTH_FRACTION = 0.78f;
@@ -78,6 +73,8 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
         TextView cardText;
         LinearLayout cardActions;
         TextView notice;
+        PanelView dock;
+        View switcher;
         View apps;
     }
 
@@ -91,15 +88,23 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
     private PanelSession library;
     /** Settings or Quick settings, shown instead of the Library. */
     private PanelSession overlay;
+    /** Persistent v71 Navigator dock, independent of the Library/settings panel selection. */
+    private PanelSession anytime;
     private PanelSession announced;
     private long libraryStartedAt;
     private int libraryFailures;
+    private long anytimeStartedAt;
+    private int anytimeFailures;
     private String libraryError;
+    private String anytimeError;
     private String overlayError;
     private V71Panel failedOverlay;
     private boolean started;
+    private boolean resumed;
+    private Runnable anytimeFrameTimeout;
 
     private final Runnable startLibrary = () -> startLibrary("");
+    private final Runnable startAnytime = this::startAnytime;
     private final Runnable hideNotice = () -> {
         for (Pane pane : panes) pane.notice.setVisibility(View.GONE);
     };
@@ -137,6 +142,7 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
 
         render();
         handler.postDelayed(startLibrary, requestNightMode() ? 500L : 0L);
+        handler.post(startAnytime);
         openRequestedRoute(getIntent());
     }
 
@@ -156,12 +162,24 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
             handler.removeCallbacks(startLibrary);
             handler.post(startLibrary);
         }
+        if (anytime == null && anytimeError != null && anytimeFailures < RETRY_DELAYS_MS.length) {
+            handler.removeCallbacks(startAnytime);
+            handler.post(startAnytime);
+        }
         updateForeground();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
         setImmersiveMode();
+        updateForeground();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        updateForeground();
+        super.onPause();
     }
 
     @Override protected void onStop() {
@@ -173,6 +191,7 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
 
     @Override protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        if (anytime != null) anytime.close();
         if (overlay != null) overlay.close();
         if (library != null) library.close();
         sounds.release();
@@ -227,6 +246,24 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
         render();
     }
 
+    private void startAnytime() {
+        handler.removeCallbacks(startAnytime);
+        if (anytime != null) return;
+        anytimeError = null;
+        anytimeStartedAt = SystemClock.elapsedRealtime();
+        PanelSession session = new PanelSession(this, V71Panel.ANYTIME, densityDpi, "", this);
+        anytime = session;
+        anytimeFrameTimeout = () -> {
+            if (anytime == session && !session.isVisible()) {
+                session.fail("The Navigator dock did not draw its first frame.");
+            }
+        };
+        handler.postDelayed(anytimeFrameTimeout, 20_000L);
+        session.start();
+        updateForeground();
+        render();
+    }
+
     private void openLibrary(String uri) {
         closeOverlay();
         if (library == null) {
@@ -266,11 +303,23 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
     }
 
     private void updateForeground() {
-        if (library != null) library.setForeground(started && overlay == null);
-        if (overlay != null) overlay.setForeground(started);
+        boolean active = started && resumed;
+        if (library != null) library.setForeground(active && overlay == null);
+        if (overlay != null) overlay.setForeground(active);
+        if (anytime != null) anytime.setForeground(active);
     }
 
     @Override public void onPanelFrame(PanelSession session) {
+        if (session == anytime) {
+            if (session.isVisible()) {
+                if (anytimeFrameTimeout != null) handler.removeCallbacks(anytimeFrameTimeout);
+                anytimeFrameTimeout = null;
+                anytimeError = null;
+                render();
+                for (Pane pane : panes) pane.dock.invalidate();
+            }
+            return;
+        }
         if (session != current() || !session.isVisible()) return;
         if (announced != session) {
             announced = session;
@@ -281,12 +330,24 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
     }
 
     @Override public void onPanelEnded(PanelSession session, String reason) {
-        keyboard.hide();
-        if (session == overlay) {
+        if (session == anytime) {
+            if (anytimeFrameTimeout != null) handler.removeCallbacks(anytimeFrameTimeout);
+            anytimeFrameTimeout = null;
+            anytime = null;
+            anytimeError = reason;
+            if (SystemClock.elapsedRealtime() - anytimeStartedAt > STABLE_SESSION_MS) anytimeFailures = 0;
+            if (anytimeFailures < RETRY_DELAYS_MS.length && isInstalled(V71Panel.ANYTIME)) {
+                handler.postDelayed(startAnytime, RETRY_DELAYS_MS[anytimeFailures++]);
+            }
+            Log.w(TAG, "Navigator dock unavailable: " + reason);
+            showNotice("Navigator dock unavailable. HZOS controls are still available.");
+        } else if (session == overlay) {
+            keyboard.hide();
             failedOverlay = session.panel;
             overlayError = reason;
             overlay = null;
         } else if (session == library) {
+            keyboard.hide();
             library = null;
             libraryError = reason;
             if (SystemClock.elapsedRealtime() - libraryStartedAt > STABLE_SESSION_MS) libraryFailures = 0;
@@ -308,7 +369,7 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
     }
 
     @Override public void onPanelCommand(PanelSession session, String command) {
-        if (session != current()) return;
+        if (session != anytime && session != current()) return;
         if (command.startsWith("audio ")) {
             sounds.play(sounds.press);
         } else if (command.startsWith("keyboard ")) {
@@ -355,15 +416,30 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
             openPanel(panel, V71Panel.settingsUri(route, uri));
         } else if (panel != null) {
             openPanel(panel, uri);
+        } else if (route.equals("systemux://store")) {
+            if (!openPackages("com.oculus.store")) showNotice("The v71 Store is not installed on this image.");
         } else if (route.equals("systemux://browser")) {
-            openCategory(Intent.CATEGORY_APP_BROWSER, route);
+            if (!openPackages("com.oculus.browser")) openCategory(Intent.CATEGORY_APP_BROWSER, route);
         } else if (route.equals("systemux://file-manager")) {
             openCategory(Intent.CATEGORY_APP_FILES, route);
-        } else if (route.equals("systemux://gallery")) {
-            openCategory(Intent.CATEGORY_APP_GALLERY, route);
+        } else if (route.equals("systemux://gallery") || route.equals("systemux://cameraroll")) {
+            if (!openPackages("com.oculus.gallery")) openCategory(Intent.CATEGORY_APP_GALLERY, route);
+        } else if (route.equals("systemux://aui-people") || route.equals("systemux://aui-social")
+                || route.equals("systemux://friends")) {
+            if (!openPackages("com.oculus.people", "com.oculus.socialplatform")) {
+                showNotice("People and social features need the matching v71 app and account services.");
+            }
         } else {
             showNotice(route + " is not available on HZOS yet.");
         }
+    }
+
+    private boolean openPackages(String... packages) {
+        for (String packageName : packages) {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(packageName);
+            if (launch != null && start(launch)) return true;
+        }
+        return false;
     }
 
     private void openCategory(String category, String route) {
@@ -399,37 +475,6 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
             return true;
         } catch (RuntimeException error) {
             Log.w(TAG, "cannot start " + intent, error);
-            return false;
-        }
-    }
-
-    /** v71's own Navigator bar; see docs/V71_NAVBAR.md. It needs Android freeform windows. */
-    private void openNavigatorBar() {
-        int left = Math.max(0, (paneWidth() - NAVIGATOR_BAR_WIDTH) / 2);
-        // Freeform tasks are clamped to Android's 220dp minimum height (292px here), so anchor
-        // the top of that window near the bottom edge; the bar's own content centres inside it.
-        int top = Math.max(0, panes.get(0).frame.getHeight() - dp(220));
-        ActivityOptions options = ActivityOptions.makeBasic();
-        options.setLaunchBounds(new Rect(left, top, left + NAVIGATOR_BAR_WIDTH, top + NAVIGATOR_BAR_HEIGHT));
-        // setLaunchBounds alone is ignored unless the launch asks for freeform (otherwise the bar
-        // opens fullscreen and stretches into a gray page). The public SDK has no setter for the
-        // launch windowing mode, so write the same int key ActivityOptions itself packs into its
-        // bundle (5 = WINDOWING_MODE_FREEFORM); the server reads it back through fromBundle().
-        Bundle launchOptions = options.toBundle();
-        launchOptions.putInt("android.activity.windowingMode", 5);
-        try {
-            startActivity(new Intent(Intent.ACTION_MAIN).setComponent(NAVIGATOR_BAR)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), launchOptions);
-        } catch (RuntimeException error) {
-            showNotice("The v71 Navigator bar could not be opened.");
-        }
-    }
-
-    private boolean freeformEnabled() {
-        try {
-            return getPackageManager().hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)
-                    || Settings.Global.getInt(getContentResolver(), "enable_freeform_support", 0) == 1;
-        } catch (SecurityException error) {
             return false;
         }
     }
@@ -474,7 +519,13 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
         FrameLayout.LayoutParams strip = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 dp(56), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         strip.topMargin = panelBounds.bottom + dp(20);
-        pane.frame.addView(buildSwitcher(), strip);
+        pane.switcher = buildSwitcher();
+        pane.frame.addView(pane.switcher, strip);
+
+        pane.dock = new PanelView(this);
+        pane.dock.setClickable(true);
+        pane.frame.addView(pane.dock, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         pane.notice = text("", 14, TEXT);
         pane.notice.setBackground(rounded(SURFACE, 20));
@@ -505,9 +556,6 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
         if (isActivityInstalled(DEVICE_SETUP)) {
             strip.addView(button("Device setup", "oc_icon_headset_filled_24",
                     () -> start(new Intent(Intent.ACTION_MAIN).setComponent(DEVICE_SETUP))));
-        }
-        if (freeformEnabled() && isActivityInstalled(NAVIGATOR_BAR)) {
-            strip.addView(button("Navigator bar", null, this::openNavigatorBar));
         }
         strip.addView(button("Android apps", null, this::toggleApps));
         return strip;
@@ -561,6 +609,9 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
         for (Pane pane : panes) {
             pane.panel.setSession(ready ? session : null);
             pane.card.setVisibility(ready ? View.GONE : View.VISIBLE);
+            boolean dockReady = anytime != null && anytime.isVisible();
+            pane.dock.setSession(dockReady ? anytime : null);
+            pane.switcher.setVisibility(dockReady ? View.GONE : View.VISIBLE);
             pane.cardTitle.setText(title);
             pane.cardText.setText(detail);
             pane.cardActions.removeAllViews();

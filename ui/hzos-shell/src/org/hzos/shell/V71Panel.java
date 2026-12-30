@@ -5,11 +5,14 @@ import android.content.ComponentName;
 /** The v71 panel services HZOS Shell can host. Sizes are the ones v71 uses, in panel dp. */
 enum V71Panel {
     LIBRARY("Library", "com.oculus.panelapp.library",
-            "com.oculus.panelapp.library.LibraryStandalonePanelService", "draggable"),
+            "com.oculus.panelapp.library.LibraryStandalonePanelService", false, false, "draggable"),
     QUICK_SETTINGS("Quick settings", "com.oculus.panelapp.settings",
-            "com.oculus.panelapp.quicksettings.QuickSettingsStandalonePanelService"),
+            "com.oculus.panelapp.quicksettings.QuickSettingsStandalonePanelService", false, false),
     SETTINGS("Settings", "com.oculus.panelapp.settings",
-            "com.oculus.panelapp.settings.SettingsStandalonePanelService");
+            "com.oculus.panelapp.settings.SettingsStandalonePanelService", false, false),
+    ANYTIME("Navigator dock", "com.oculus.systemux",
+            "com.oculus.panelapp.anytimeui.AnytimeUIPanelService", true, true,
+            "debugToolsLayer", "dropTargetLayer", "toast", "draggable", "backgroundControlsLayer");
 
     static final int WIDTH_DP = 1024;
     static final int HEIGHT_DP = 640;
@@ -17,12 +20,19 @@ enum V71Panel {
 
     final String title;
     final ComponentName component;
+    /** The main layer is a short dock frame placed along the bottom of each eye. */
+    final boolean dock;
+    /** AnytimeUI needs foreground immediately after configure before it starts drawing. */
+    final boolean foregroundAfterConfigure;
     /** Layers from the service's layer_definition besides #main; each needs its own surface. */
     final String[] extraLayers;
 
-    V71Panel(String title, String packageName, String className, String... extraLayers) {
+    V71Panel(String title, String packageName, String className, boolean dock,
+             boolean foregroundAfterConfigure, String... extraLayers) {
         this.title = title;
         this.component = new ComponentName(packageName, className);
+        this.dock = dock;
+        this.foregroundAfterConfigure = foregroundAfterConfigure;
         this.extraLayers = extraLayers;
     }
 

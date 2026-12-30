@@ -18,8 +18,5 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- hzxr.sh start: start VrRuntimeService from a background app process (200 s timeout
-             instead of the 20 s foreground service timeout that the ~23 s native init exceeds). -->
-        <receiver android:name=".StartRuntimeReceiver" android:exported="true" />
     </application>
 </manifest>

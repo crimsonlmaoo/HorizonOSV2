@@ -88,8 +88,11 @@ final class PanelSession implements ServiceConnection {
     private long lastInputAt;
 
     private volatile Bitmap frame;
+    private volatile int mainLayerWidth;
+    private volatile int mainLayerHeight;
     private volatile long waitingSince;
     private volatile boolean visible;
+    private volatile boolean configured;
     private ParcelFileDescriptor socket;
     private boolean bound;
     private long bindStartedAt;
@@ -119,6 +122,8 @@ final class PanelSession implements ServiceConnection {
         this.listener = listener;
         this.width = Math.round(V71Panel.WIDTH_DP * densityDpi / 160f);
         this.height = Math.round(V71Panel.HEIGHT_DP * densityDpi / 160f);
+        this.mainLayerWidth = width;
+        this.mainLayerHeight = height;
     }
 
     void start() {
@@ -147,6 +152,13 @@ final class PanelSession implements ServiceConnection {
     /** Latest frame, or null until the panel has drawn. */
     Bitmap frame() { return frame; }
 
+    int mainLayerWidth() { return Math.max(1, Math.min(width, mainLayerWidth)); }
+
+    int mainLayerHeight() { return Math.max(1, Math.min(height, mainLayerHeight)); }
+
+    /** End a session when a panel has configured but failed to produce its first visible frame. */
+    void fail(String reason) { end(reason); }
+
     boolean isVisible() { return visible && frame != null; }
 
     void setForeground(boolean value) {
@@ -154,7 +166,9 @@ final class PanelSession implements ServiceConnection {
             if (foreground == value) return;
             foreground = value;
             // Before the first layer is shown the panel is already in its resumed state.
-            if (visible) outgoing.add(value ? "foreground" : "background");
+            if (visible || (panel.foregroundAfterConfigure && configured)) {
+                outgoing.add(value ? "foreground" : "background");
+            }
             pointers.clear();
             pointer = Pointer.GONE;
             lock.notifyAll();
@@ -386,7 +400,18 @@ final class PanelSession implements ServiceConnection {
             while (!configured) {
                 for (String message : read(in, reader, buffer)) {
                     Log.i(TAG, panel + " " + message);
-                    configured |= message.startsWith("configure ");
+                    if (message.startsWith("layerResize " + PanelWire.MAIN_LAYER + " ")) {
+                        recordMainLayerSize(message);
+                    }
+                    if (message.startsWith("configure ")) {
+                        configured = true;
+                        if (panel.foregroundAfterConfigure) {
+                            synchronized (lock) {
+                                outgoing.add(foreground ? "foreground" : "background");
+                                lock.notifyAll();
+                            }
+                        }
+                    }
                 }
             }
             waitingSince = 0;
@@ -412,6 +437,24 @@ final class PanelSession implements ServiceConnection {
         int length = in.read(buffer);
         if (length <= 0) throw new IOException("end of stream");
         return reader.feed(buffer, length);
+    }
+
+    private void recordMainLayerSize(String message) {
+        String[] fields = message.split("\\s+");
+        if (fields.length < 4) return;
+        try {
+            int nextWidth = Integer.parseInt(fields[2]);
+            int nextHeight = Integer.parseInt(fields[3]);
+            if (nextWidth > 0 && nextHeight > 0) {
+                mainLayerWidth = Math.min(width, nextWidth);
+                mainLayerHeight = Math.min(height, nextHeight);
+                main.post(() -> {
+                    if (!isClosed()) listener.onPanelFrame(PanelSession.this);
+                });
+            }
+        } catch (NumberFormatException error) {
+            Log.w(TAG, "invalid main layer size from " + panel + ": " + message);
+        }
     }
 
     /** Waits for the next frame time and collects what to send; null once the session is closed. */
@@ -455,7 +498,9 @@ final class PanelSession implements ServiceConnection {
     private void handle(final String message) {
         if (message.equals("nop") || message.equals("swap") || message.startsWith("telemetry ")) return;
         Log.d(TAG, panel + " > " + (message.length() > 160 ? message.substring(0, 160) + "…" : message));
-        if (message.equals("quitAndHide")) {
+        if (message.startsWith("layerResize " + PanelWire.MAIN_LAYER + " ")) {
+            recordMainLayerSize(message);
+        } else if (message.equals("quitAndHide")) {
             end("The panel closed itself.");
         } else if (message.equals("layerVisibility " + PanelWire.MAIN_LAYER + " 1")) {
             synchronized (lock) {

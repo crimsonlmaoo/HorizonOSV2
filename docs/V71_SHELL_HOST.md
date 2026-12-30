@@ -1,6 +1,6 @@
 # Hosting the real v71 panels in HZOS Shell
 
-HZOS Shell 0.3 no longer draws its own home. Its home is the v71 Library app, running in its own process and drawing its
+HZOS Shell 0.4 no longer draws its own home. Its home is the v71 Library app, running in its own process and drawing its
 own views into a surface that HZOS Shell supplies. Settings and Quick settings work the same way.
 
 - **[V]** verified in the v71 binaries or the GSI image
@@ -13,8 +13,9 @@ own views into a surface that HZOS Shell supplies. Settings and Quick settings w
 | Panel | Headset result |
 | --- | --- |
 | Library | Works in both eyes. Tabs switch, no crash [D] |
-| Quick settings | First build crashed: `libairlinkjni.so` aborts without the Quest Link broker [D]. Fixed in the current build, not retested yet [?] |
-| Settings | First build crashed: `SettingsService` may not call `getPermissionFlags` [D]. Fixed in the current build, together with a second crash found by reading the code. Not retested yet [?] |
+| Quick settings | Works in both eyes with the rebuilt Settings APK [D] |
+| Settings | Works in both eyes with the rebuilt Settings APK [D] |
+| Anytime dock | Standalone host renders the genuine v71 dock [D]; Shell stereo integration remains to be tested [?] |
 
 HZOS Shell showed its recovery card after both crashes [D].
 
@@ -27,8 +28,8 @@ Everything comes from the Quest 2 v71 OTA `51203760112800150`, under
 | --- | --- | --- | --- |
 | `LibraryPanelApp` | 71.0.0.588.685 | `fbb855e9d6d7ac27babd977488de3fbe00991657aa29d2903f6e5b6bb8f4317a` | `artifacts\hzos-panel-host\LibraryPanelApp-v71-hosted.apk` |
 | `SettingsPanelApp` | 9.0.0.627.532 | `db70fd0a5a8a2a3373a59fe0df9b6c616c5e0ad8c913986cd1b062d7566f6702` | `artifacts\hzos-panel-host\SettingsPanelApp-v71-hosted.apk` |
-| `SystemUX` | 71.0.0.578.522 | `0ace71fd132366b140f006fd5a6d6839d8432be58283da5d945da93770ded7bf` | already on the headset; rebuild with `ui\v71-port\build_v71_panel_ui.py` |
-| HZOS Shell | 0.3 | HZOS code, plus one skybox from v71 `ShellEnv.apk` and three sounds from v71 `VrShell.apk` | `ui\hzos-shell\build\hzos-shell-debug.apk` |
+| `SystemUX` | 71.0.0.578.522 | `0ace71fd132366b140f006fd5a6d6839d8432be58283da5d945da93770ded7bf` | `artifacts\hzos-anytime\SystemUX-v71-hosted.apk` |
+| HZOS Shell | 0.4 | HZOS code, plus one skybox from v71 `ShellEnv.apk` and three sounds from v71 `VrShell.apk` | `ui\hzos-shell\build\hzos-shell-debug.apk` (SHA-256 `7b1b9a39b8ddac2fa63b31388ea5446b1882fb19331dcecf19430479da47705b`) |
 
 Output hashes and the exact patch list are written to `artifacts\hzos-panel-host\build-manifest.json`.
 
@@ -40,6 +41,7 @@ installed. It already includes that build's manifest change. **Install the hoste
 ```powershell
 python -u -X utf8 ui\hzos-shell\build.py        # first: creates the shared debug key
 python -u -X utf8 ui\hzos-panel-host\build.py
+python -u -X utf8 ui\hzos-anytime\build.py
 python -u -X utf8 -m unittest discover -s ui\hzos-panel-host\tests -p "test_*.py" -v
 ```
 
@@ -56,6 +58,7 @@ adb shell pm disable-user --user 0 com.oculus.vrshell
 adb install -r -d --no-incremental ui\hzos-shell\build\hzos-shell-debug.apk
 adb install -r -d -g --no-incremental artifacts\hzos-panel-host\LibraryPanelApp-v71-hosted.apk
 adb install -r -d -g --no-incremental artifacts\hzos-panel-host\SettingsPanelApp-v71-hosted.apk
+adb install -r -d -g --no-incremental artifacts\hzos-anytime\SystemUX-v71-hosted.apk
 
 adb logcat -c
 adb shell am start -n org.hzos.shell/.ShellActivity
@@ -215,23 +218,19 @@ gets it only when the image itself contains version 0.3 or later as a privileged
   read from the installed v71 Library.
 - **Recovery:** the strip, including **Android apps**, works even when no v71 panel runs, so the home screen stays usable.
 
-### Integration for the Navigator bar
+### Integration for the Navigator dock
 
-Any app can open a v71 route in HZOS Shell. Only `systemux://` routes are accepted, not arbitrary components:
+The real v71 AnytimeUIPanelService is the persistent bottom dock. HZOS Shell starts it with Library, Settings and Quick settings; it remains active while those panels change. Each eye draws the main crop along the bottom, using the layerResize dimensions and preserving aspect ratio. A touch outside the dock area falls through to the central panel.
 
-```java
-new Intent("org.hzos.shell.action.OPEN_ROUTE")
-        .setClassName("org.hzos.shell", "org.hzos.shell.ShellActivity")
-        .putExtra("route", "systemux://settings").putExtra("uri", "/wifi")
-```
+Any app can still request a v71 route through the Shell:
 
-Supported routes are `library`, `quick_settings`, `settings`, `wifi`, `bluetooth`, `controller-settings`, `datetime`,
-`browser`, `file-manager` and `gallery`.
+    new Intent("org.hzos.shell.action.OPEN_ROUTE")
+            .setClassName("org.hzos.shell", "org.hzos.shell.ShellActivity")
+            .putExtra("route", "systemux://settings").putExtra("uri", "/wifi")
 
-When freeform windows are enabled, the strip gets a **Navigator bar** button that opens `SystemBarActivity` near the bottom
-of the left half. The bar is a separate Android window, so it is visible to one eye only. The centred bounds in
-`docs\V71_NAVBAR.md` for a 3664 px display cross the middle, which shows each eye a different half of the bar.
+Supported panel routes include library, quick_settings, settings, wifi, bluetooth, controller-settings and datetime. Dock routes for store, browser and camera roll use installed v71 apps or Android category fallbacks; People/social actions show an availability notice if the matching app is absent. Generic app and game actions use the component or URI returned by v71.
 
+The older SystemBarActivity button was removed. That activity was a one-eye theater control row and was not the Navigator dock. If Anytime fails to bind or produce a visible frame, Shell leaves its switcher and Android-app fallback available and retries the service.
 ## Offline evidence
 
 - `tests\test_panel_host.py` compiles HZOS Shell's `PanelWire.java`, encodes messages and feeds them to v71's own
@@ -264,7 +263,7 @@ Analysis scripts are in `artifacts\scratch\shell_host\tools\` (ignored), next to
 
 ## Device verification (2026-12-30, headset, one-shot DSU)
 
-Setup: HZOS Shell 0.3 + LibraryPanelApp-v71-hosted.apk + rebuilt SettingsPanelApp-v71-hosted.apk
+Setup: HZOS Shell 0.4 + LibraryPanelApp-v71-hosted.apk + rebuilt SettingsPanelApp-v71-hosted.apk
 (sha256 4f6d99e5...), night mode yes, persist.oculus.guardian_disable=1, com.oculus.vrshell disabled,
 root adb, display 3664x1920.
 
@@ -287,6 +286,10 @@ root adb, display 3664x1920.
 - Still untested on device (predicted by code reading): Security / App permissions / Wi-Fi details pages
   (may crash), display warmth and Settings search (may hang on the missing vrdevice service); the brightness
   slider is a no-op by patch.
-- The HZOS Shell strip's "Navigator bar" button launches LibraryPanelApp's SystemBarActivity as a freeform
-  window in the left eye (light glass theater control bar). That is NOT the original dock from the user's
-  reference; the real v71 AnytimeUI dock work is tracked separately (docs/V71_ANYTIME_BAR.md, ui/hzos-anytime).
+- The earlier HZOS Shell 0.3 strip's "Navigator bar" button launched LibraryPanelApp's SystemBarActivity as a freeform
+  window in the left eye (light glass theater control bar). Shell 0.4 removes that control and integrates the genuine
+  AnytimeUI service; stereo behavior and route launches still need the parent device run.
+
+## HZOS Shell 0.4 integration status
+
+The standalone host has rendered the dock on the headset. HZOS Shell's new stereo composition, lifecycle, dock hit testing and launch routing have only been checked offline. Build and device-test the current APKs using the steps in V71_ANYTIME_BAR.md; install HZOS Shell first so it owns org.hzos.permission.HOST_V71_PANEL.

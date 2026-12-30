@@ -42,16 +42,18 @@ reported for manual review rather than silently assigned to a route.
 
 ## HZOS Shell
 
-HZOS Shell 0.3 ([`ui/hzos-shell`](../ui/hzos-shell/README.md)) shows the real v71 Library panel as home, with the real v71
-Settings and Quick settings panels. The earlier HZOS-drawn "Your space" grid, settings panels and WebView placeholder are
-gone. The app is plain Java on Android framework APIs, targets API 34 and has a minimum API level of 29.
+HZOS Shell 0.4 ([`ui/hzos-shell`](../ui/hzos-shell/README.md)) shows the real v71 Library panel as home, with the real v71
+Settings and Quick settings panels and the genuine v71 AnytimeUI Navigator dock as a persistent bottom bar. The earlier
+HZOS-drawn "Your space" grid, settings panels and WebView placeholder are gone. The app is plain Java on Android
+framework APIs, targets API 34 and has a minimum API level of 29.
 
 HZOS Shell supplies what VrShell supplies on stock v71: a surface, the pointer and a control socket. The v71 apps draw
-themselves in their own processes. The protocol, the compatibility patches, the test steps and the current verification
-status are in [V71_SHELL_HOST.md](V71_SHELL_HOST.md). **Hosting has only been checked offline so far.**
+themselves in their own processes. The protocol, compatibility patches, test steps and verification status are in
+[V71_SHELL_HOST.md](V71_SHELL_HOST.md). The Library and settings panels have headset results; the Anytime standalone host
+has rendered the dock on the headset. Shell 0.4 stereo integration remains an offline build until the parent tests it.
 
-HZOS still draws the switcher strip, a recovery card and a plain list of Android apps. They keep the home screen usable
-when no v71 panel runs.
+HZOS keeps a switcher strip, recovery card and plain Android app list for fallback. The strip is hidden after the Anytime
+service produces a visible frame; a bind, configure or first-frame failure leaves it available and retries the dock.
 
 ## Inventory and extraction workflow
 
@@ -136,7 +138,8 @@ The panel-host test steps are in [V71_SHELL_HOST.md](V71_SHELL_HOST.md#test-on-t
 5. Check lockscreen and account flows through platform-owned services, including authentic
    hardware-backed credential behavior; do not bypass those flows.
 
-Earlier HZOS Shell versions ran on the headset. Version 0.3 has not been installed there yet.
+Earlier HZOS Shell 0.3 ran on the headset. Version 0.4 has been built and verified offline; its Anytime stereo
+integration still needs the parent's device test.
 
 ## Local v71 Shell assets
 

@@ -1,6 +1,6 @@
 # Hosting the v71 Anytime / Navigator dock
 
-**Status: the host binds the real service. Two GSI startup blockers have been found and patched offline: the missing `SpatialMediaManager` in optional NUX setup, and a privileged media-session listener registration. The current APK needs another headset retest.** Source is pinned to v71 Quest 2 OTA `51203760112800150`.
+**Status: the standalone host rendered the genuine dock on the headset.** Its device log reported a 1363x852 reader with dock content at the top-left, 1065x85; the capture is evidence/v71-anytime-dock.png. The missing SpatialMediaManager and privileged media-session listener startup blockers were patched. HZOS Shell stereo placement and routing still need a device run. Source is pinned to v71 Quest 2 OTA 51203760112800150.
 
 The supplied clean-room remake was used as a layout reference only. No code or assets from it were copied. Its reported 64 px dock height, 48 px profile control, 134×40 status capsule and 40 px app tiles agree with the v71 resource table's 40 dp app tile and 28 dp battery icon. Installed apps and pinned games are data-dependent, so the screenshot's exact shortcuts cannot be guaranteed on an unconfigured account.
 
@@ -107,15 +107,40 @@ Pass criteria: the service binds, logs `configure 3 ...`, later reports `layerVi
 
 `HzosAnytimeHost` is intentionally a single-pane 2D preview. It validates the real v71 panel service, surfaces and input loop; it does not validate HZOS Shell's stereo placement, world pose or interaction arbitration.
 
-## HZOS Shell integration notes
+## HZOS Shell integration
 
-Keep `#main` as a persistent bottom overlay while the Library remains the central content panel. Start the Anytime session as ShellActivity enters its normal foreground state, keep its frame pump active, and send `foreground`/`background` with Shell lifecycle. Allocate all five auxiliary surfaces from the decoded layer names. Compose the main frame in both eye panes at the v71 dock pose, below the Library panel; the supplied clean-room reference models that pose about `0.32 m` below the eyes, `0.7 m` away and tilted `25°`. Route controller gaze/touch to the dock when it wins hit testing, convert v71 `launch` messages through the existing HZOS Shell route/app launcher, and forward `audio`/keyboard messages through existing host facilities.
+HZOS Shell 0.4 starts AnytimeUIPanelService at home startup and keeps the main session separate from Library, Settings and Quick settings. It creates all five auxiliary surfaces from the decoded names, drains them, and displays only the main layer.
 
-If binding, `configure`, or the first visible frame fails, keep the HZOS strip active as recovery UI and retry the panel without hiding the Android-app fallback. The standalone host can be used first to isolate service or surface failures from Shell composition problems.
+The reader uses the standard v71 panel size. A layerResize #main W H message supplies the visible crop. The observed dock crop is 1065x85 inside a 1363x852 frame. Each eye pane draws that crop bottom-aligned and scaled to the pane width without changing its aspect ratio. Pointer positions map from that visible rectangle back into normalized coordinates in the full surface. Touches above the dock bounds fall through to the Library. The device host found that the panel needs foreground immediately after configure; Shell sends it before the next input batch.
+
+Foreground and background follow Activity resume and pause. A 20-second first-frame timeout treats a configured-but-empty session as failed. Shell retries after 2, 5 and 15 seconds, hides the HZOS switcher only after a visible dock frame, and restores it if the service ends. The recovery card and Android app list remain available. The old SystemBarActivity freeform button has been removed.
+
+Dock launch messages go through Shell's existing route/app launcher. systemux://library, settings and quick_settings open hosted v71 panels. Store, browser and camera roll try installed v71 apps; browser and gallery use Android category fallbacks when available. People/social routes try installed People/social packages and otherwise show an availability notice. Dynamic app and game tiles use the component or URI emitted by the panel. Audio and keyboard requests use existing Shell facilities.
+
+The standalone preview established panel rendering but does not verify Shell stereo placement, lifecycle, hit testing or route launches.
 
 ## Remaining risks
 
-- The patched dock has not yet been rerun on the headset; layer buffer bounds, remaining native dependencies and accountless presentation remain device questions.
+- HZOS Shell integration has not yet been rerun on the headset; stereo placement, Shell lifecycle, hit testing and route launches remain device questions.
+- Accountless social content and pinned game tiles depend on local data and external services.
 - Optional native-library declarations allow PackageManager installation but do not supply missing framework/native libraries.
 - The caller-check patch is shared by 14 panel services, so all 14 are guarded by the HZOS signature permission in the hosted APK.
-- A successful single-pane preview does not establish correct stereo placement, lifetime at HZOS startup, or launch routing in the current Shell.
+- The dock may remain blank or incomplete if additional Meta providers are missing, even though the standalone host rendered it.
+
+
+## Device verification of HZOS Shell 0.4 integration (2026-12-30, parent)
+
+- PASS: on a fresh GSI boot both panels connect in the same Shell process:
+  `HzosPanel: LIBRARY configure 3 1024 640 ... layerResize #main 1427 892 ... loading complete` and
+  `HzosPanel: ANYTIME configure 3 0 0 0 0 4680 ... layerResize #main 1115 89 ... layerVisibility #main 1`.
+  Screenshot evidence/hzos-shell-0.4-anytime-dock.png (night mode): real v71 Library in both eyes over the v71
+  skybox plus the genuine v71 AnytimeUI dock (avatar, clock+Wi-Fi+battery capsule, bell, dotted control, coloured
+  Library/Store/Camera/Browser tiles, apps grid) at the bottom of BOTH eye panes; HZOS-drawn strip hidden.
+  In GSI light mode the same panels render in the v71 light theme (evidence/hzos-shell-0.4-anytime-dock-light.png);
+  `cmd uimode night yes` is needed after boot for the dark look.
+- PASS: dock touch routing. input tap on the blue tile produced on the ANYTIME socket
+  `ANYTIME > audio playSpatial hover1`, `audio playSpatial selectTaskbar` and
+  `ANYTIME > launch {"componentName":"com.oculus.explore",...}`; ShellActivity routed it to
+  openApp/start (com.oculus.explore is not installed on the GSI, so only a warning ActivityNotFoundException was
+  logged). Details: evidence/hzos-shell-0.4-device-test.txt.
+- Not yet tested: Store/Browser/apps-grid launches from the dock; opening Settings/Quick settings via dock routes.

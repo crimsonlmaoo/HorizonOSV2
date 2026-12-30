@@ -14,7 +14,7 @@ device. Background is in `VRSHELL_RUNTIME.md` (this is its E6).
 | --- | --- |
 | 0, flat stereo | **Works [D]**: same desktop in both eyes (`artifacts/device-tests/xr-flat-1.png`) |
 | 1, install | **Works [D]**, after the remount, permission and `apexd` fixes that are now in the scripts |
-| 2, runtime | First run **[D]**: all five services registered, then `runtimeipcbroker` crashed in `connect()`, so the runtime aborted with `ipc_Initialize FAILED: 1`. Patched offline, not re-tested |
+| 2, runtime | **[D]** The broker stays up, the runtime connects, `CompositorServer` starts and `HzosXrSurface` creates `vsync_kick`. ActivityManager then killed it, because init held the main thread for about 23 s (limit 20 s). Fixed offline, not re-tested |
 | 3 to 5 | Not reached |
 
 ## How the v2.10 runtime works
@@ -43,6 +43,9 @@ OpenXR app
 | **Clean linking was not enough.** Stock `libosndk.lazy.so` reserves stack for Meta's `SurfaceComposerClient::Transaction`; the GSI's constructor writes past it and would corrupt the stack [V] | `shim/osndk_surface.cpp` replaces the surface code, about 9 methods, and calls only exported `libgui` functions |
 | 8 symbols missing, plus 2 for tracking clients [V] | `shim/xrshim.cpp`, and v2.10's own `libfmq.so`. Nine libraries get a `DT_NEEDED` on them, because `LD_PRELOAD` does not reach apps |
 | `runtimeipcbroker` jumps through a null pointer in `connect()` [D]. It calls `IPackageManagerNative` slot `+0x90`, `getVersionNameForPackage`, one of three methods Meta appended to that AIDL [V] | `CODE_PATCHES` in `stage.py` turns one `cbz` at `0x7cac` into `b`, taking the stock "Cannot get package_native service" branch. The client version stays empty |
+| Native init takes about 23 s inside `onCreate`, and ActivityManager kills the service at 20 s [D] | `xr/runtime/AsyncRuntimeAppFactory.java` replaces the manifest's `appComponentFactory` and runs the stock `onCreate` on a `HandlerThread`. The component name and stock bytecode are unchanged |
+| The runtime's process name differs from its package, so preferences were denied [D] | `xrshim.cpp` maps pid to uid to package, and answers `PermissionCache::checkCallingPermission` for root, system and the runtime |
+| No app schema is ever registered, so each preference key is denied and the runtime retries in a loop [D] | `shim/prefs.cpp`, preloaded into the v2.10 `settingsserver` only, grants the per-key lookup. The caller check above still applies |
 | Meta composes through its "Strata" service by default [V] | `persist.oculus.strata.disable=true`, Meta's own switch to SurfaceFlinger |
 | Only `ACCESS_SURFACE_FLINGER` holders may create a top-level layer | `VrDriver.apk` is signed with the AOSP platform test key, which the GSI uses [V] |
 | Meta's framework classes are not on the GSI boot classpath | The v2.10 `com.oculus.os.platform` and `hzos-framework` dex files are added to the APK |
@@ -118,7 +121,7 @@ adb shell "logcat -d | grep -iE 'nativeInitVrRuntimeService|HzosXrSurface|Unsati
 
 `start` replaces the v71 `settingsserver`/`vrfocusserver` with the v2.10 ones, with a separate preferences database.
 Expect each service to be `found`, a stable `com.oculus.vrruntimeservice` pid, and in order:
-`Initializing RuntimeIPC`, `Initialize ClientMgr`, `Initializing CompositorServer`, `rssdkServer->FinalizeServer`. The broker
+`HzosXrRuntime: stock onCreate started off the main thread`, `Initializing RuntimeIPC`, `Initialize ClientMgr`, `Initializing CompositorServer`, `rssdkServer->FinalizeServer`. The broker
 should log `Cannot get package_native service` (that is the patch) and then `Connection established`.
 
 ### Test 3: does the compositor reach the display?
@@ -167,6 +170,9 @@ change how v71 apps behave, so do not judge v71 panels in the same session. `HZX
 | `connectInfo invalid`, `ipc_Initialize FAILED: 1` | The broker is down | `status`; look for a broker tombstone. The installed file must match `stage_manifest.json` |
 | SIGSEGV with a tiny `pc` straight after an interface call | Another method Meta added to an AOSP AIDL | Find the slot with `xr/tools/fn.py` at the tombstone's `lr`, then add to `CODE_PATCHES` |
 | `NoClassDefFoundError` | A class from another Meta jar | Add the jar to `FRAMEWORK_JARS`, rebuild `apks` |
+| `Timeout executing service` for VrRuntimeService | The old APK is still installed | `logcat -s HzosXrRuntime` must show `started off the main thread`; reinstall `VrDriver-hzos.apk` |
+| `register listener denied due to lack of permission` still spins | `hzxr_prefs.so` is not loaded | Look for `HzosXrPrefs: per-key permission lookup overridden`; push, `install`, `stop`, `start` |
+| `make sure app key is defined` | The key itself is missing from the database, a different check | Harmless unless it spins; note the keys |
 | Hangs before `Initialize ClientMgr` | Waiting for a binder service | `debuggerd -b $(pidof com.oculus.vrruntimeservice)` |
 | Broker: `Unable to determine unique package` | It cannot map the caller's uid to a package | Check `pm list packages -U com.oculus.systemdriver` |
 | `SurfaceFlinger refused the surface`, or no layer listed | `ACCESS_SURFACE_FLINGER` not granted | Reinstall the staged APK, run `check` |
@@ -180,6 +186,8 @@ change how v71 apps behave, so do not judge v71 panels in the same session. `HZX
 
 ## Risks and unknowns
 
+- `start` waits up to 60 s for `HzosXrRuntime: stock onCreate finished`. About 10 s of that is `WarpThreadInit` waiting for a
+  first vsync, which an idle display does not produce [I].
 - Meta also inserted a method into `IPermissionController` at `+0x38`. The call sites that could be resolved use `+0x20` and
   `+0x30`, which match the GSI [V]. `vrfocusserver` keeps its interface pointers, so its later calls were not all traced [?].
 - Tracking is not needed for a head-locked quad in principle, but the runtime may refuse a session without it [?].
@@ -195,6 +203,7 @@ change how v71 apps behave, so do not judge v71 panels in the same session. `HZX
 | --- | --- |
 | `xr/stage.py` | Extract, patch, link-check, repackage and sign |
 | `xr/elfpatch.py` | In-place `DT_NEEDED`/`SONAME` edits |
+| `xr/runtime/` | Off-main-thread start of the runtime service, with a compile-time stub |
 | `xr/shim/` | Missing symbols; replacement surface manager; `setro` |
 | `xr/java/` | `FlatStereo` (test 0), `RuntimeIpcHelper` |
 | `xr/flatxr/` | OpenXR test client; needs no OpenXR loader |
