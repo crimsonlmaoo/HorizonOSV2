@@ -1,0 +1,60 @@
+HZOS Shell 0.3 + real v71 panel host - device test (2026-12-30 late, authorized, one-shot DSU)
+
+Boot image: artifacts\boot\hzos-kernel-diagnostic-gsi.img (HZOS-built kernel + v137 diagnostic ramdisk)
+  /proc/version: Linux version 4.19.325-cip132-st16-g023a62479ec4 (hzos@hzos) (Android ... clang 14.0.7) #1 SMP PREEMPT ...
+  GSI sys.boot_completed=1; slot _a; wm size 3664x1920 density 213.
+  hzos_settingsserver=running, hzos_vrfocusserver=running.
+
+Setup (as documented in docs/V71_SHELL_HOST.md):
+  adb root
+  setprop persist.oculus.guardian_disable 1
+  cmd uimode night yes
+  pm disable-user --user 0 com.oculus.vrshell
+  adb install -r -d --no-incremental ui\hzos-shell\build\hzos-shell-debug.apk            -> Success
+  adb install -r -d -g --no-incremental artifacts\hzos-panel-host\LibraryPanelApp-v71-hosted.apk  -> Success
+  adb install -r -d -g --no-incremental artifacts\hzos-panel-host\SettingsPanelApp-v71-hosted.apk -> Success
+  (no duplicate-permission failure from HZOS Shell declaring READ_FOCUS_STATE etc.)
+
+LIBRARY (home) - PASS:
+  HzosShell: panes=2 display=3664x1920 panel=Rect(202, 437 - 1629, 1329) dpi=223
+  HzosPanel: LIBRARY configure 3 1024 640 0 0 4680
+  HzosPanel: LIBRARY > layerVisibility #main 0
+  HzosPanel: LIBRARY > layerResize #main 1427 892 1 0
+  HzosPanel: LIBRARY > layerHittestable #main 1
+  HzosPanel: LIBRARY > controlBarState {"displayName":"Library"}
+  HzosPanel: LIBRARY > displayId 3 #main
+  HzosPanel: LIBRARY > layerVisibility #main 1
+  HzosPanel: LIBRARY > loading complete
+  Both eyes render the real v71 Library (Search, Applications, All (0), Recent, sidebar Applications/Unknown Sources)
+  over the v71 ShellEnv skybox, with the HZOS strip (Library, Quick settings, Settings, Device setup, Navigator bar,
+  Android apps). input tap 390 636 on Unknown Sources switched the tab and listed Library x2 + Settings x2.
+  Screenshots: evidence\hzos-shell-0.3-library.png, evidence\hzos-shell-0.3-unknown-sources.png
+
+QUICK SETTINGS (pre-fix) - FAIL, recovery card shown:
+  Route: am start -n org.hzos.shell/.ShellActivity -a org.hzos.shell.action.OPEN_ROUTE --es route systemux://quick_settings
+  Process com.oculus.panelapp.settings:quicksettings SIGABRT in libairlinkjni.so
+  Abort message: Required state failure in registerObserver: condition 'broker != nullptr' failed. Verify expectations at call site.
+  Stack: com.oculus.xrsp.OculusLink.registerShouldShowOculusLinkButtonObserver(Native method)
+         <- QuickSettingsView.initialize$REDEX$...(:1792) <- AbstractQuickSettingsPanelApp$showMainLayer$mainLayerViewCreator$1.createView(:125)
+  HzosPanel: QUICK_SETTINGS ended: The panel closed its connection.
+  HZOS Shell recovery card: "Quick settings is unavailable / The panel closed its connection" + Try again / Android settings / Android apps.
+
+SETTINGS (pre-fix) - FAIL, recovery card shown:
+  Route: am start -n org.hzos.shell/.ShellActivity -a org.hzos.shell.action.OPEN_ROUTE --es route systemux://settings
+  HzosPanel: SETTINGS configure 3 0 0 0 0 4680
+  AndroidRuntime FATAL EXCEPTION: main
+    java.lang.RuntimeException: Unable to create service com.oculus.panelapp.settings.service.SettingsService:
+    java.lang.SecurityException: getPermissionFlags requires android.permission.GRANT_RUNTIME_PERMISSIONS or
+    android.permission.REVOKE_RUNTIME_PERMISSIONS or android.permission.GET_RUNTIME_PERMISSIONS
+  HzosPanel: SETTINGS ended: The panel closed its connection.
+
+NAVIGATOR BAR (v71 SystemBarActivity, freeform):
+  Parent-side HZOS Shell fix: openNavigatorBar() puts "android.activity.windowingMode" = 5 into the startActivity bundle
+  (reflecting ActivityOptions.setLaunchWindowingMode is blocked: "Access denied ... (blocked,test-api, reflection, denied)"),
+  and anchors the top at paneHeight - dp(220) because freeform tasks are clamped to 220dp (292px) height.
+  am start --windowingMode 5 works from adb shell, but `am start --bounds` is NOT supported on this build
+  ("Unknown option: --bounds"), so docs/V71_NAVBAR.md's am --bounds command needs the HZOS Shell button instead.
+  Resulting task: positionInParent=Point(18, 1613); window config mBounds=Rect(18, 1613 - 1812, 1905), WINDOWING_MODE_FREEFORM.
+  Screenshot evidence\v71-navigator-bar-v2.png: left eye shows the complete real v71 Navigator bar (light glass translucent
+  strip: gear | wifi | battery, Meta | app grid | people | cast, avatar | bell | clock) at the bottom over the skybox,
+  under the real v71 Library panel. Right eye has no bar (separate Android window; single-panel limitation).

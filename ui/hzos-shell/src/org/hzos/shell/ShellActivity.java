@@ -406,12 +406,20 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
     /** v71's own Navigator bar; see docs/V71_NAVBAR.md. It needs Android freeform windows. */
     private void openNavigatorBar() {
         int left = Math.max(0, (paneWidth() - NAVIGATOR_BAR_WIDTH) / 2);
-        int top = panes.get(0).frame.getHeight() - 2 * NAVIGATOR_BAR_HEIGHT;
+        // Freeform tasks are clamped to Android's 220dp minimum height (292px here), so anchor
+        // the top of that window near the bottom edge; the bar's own content centres inside it.
+        int top = Math.max(0, panes.get(0).frame.getHeight() - dp(220));
         ActivityOptions options = ActivityOptions.makeBasic();
         options.setLaunchBounds(new Rect(left, top, left + NAVIGATOR_BAR_WIDTH, top + NAVIGATOR_BAR_HEIGHT));
+        // setLaunchBounds alone is ignored unless the launch asks for freeform (otherwise the bar
+        // opens fullscreen and stretches into a gray page). The public SDK has no setter for the
+        // launch windowing mode, so write the same int key ActivityOptions itself packs into its
+        // bundle (5 = WINDOWING_MODE_FREEFORM); the server reads it back through fromBundle().
+        Bundle launchOptions = options.toBundle();
+        launchOptions.putInt("android.activity.windowingMode", 5);
         try {
             startActivity(new Intent(Intent.ACTION_MAIN).setComponent(NAVIGATOR_BAR)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), options.toBundle());
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), launchOptions);
         } catch (RuntimeException error) {
             showNotice("The v71 Navigator bar could not be opened.");
         }
