@@ -9,12 +9,11 @@ zero hand-pipeline FPS. The two preference values are present in their
 respective databases, and the runtime logs that its hand-enable bit is already
 1. Setting the values again does not start the tracking engine.
 
-The most actionable missing component is the runtime IPC peer named
-`MrSystemServiceIPCServer`. The runtime fails to connect to it on the GSI,
-then retries while modality transitions time out. Static evidence does not
-prove that this peer is the hand-control endpoint, so treat restoring it as a
-targeted device experiment. Do not add a guessed `vros_signal` database row or
-patch the runtime to pretend that tracking is enabled.
+The runtime cannot connect to `MrSystemServiceIPCServer` because the newly
+staged stock `mrsystemservice` exits with `Unknown device name 24`. Static
+tracing ties that value to an unsupported calibration-JSON device name. The
+runtime also sees no hand-control acknowledgement. Do not add a guessed
+`vros_signal` database row or patch the runtime to pretend tracking started.
 
 ## Evidence and call path
 
@@ -45,6 +44,7 @@ python tracking\vros\elf_trace.py "$env:TEMP\opencode\hzos_device_test\libvrrunt
 | `0x552a30`, `0x552a4c` | Logs `Tracking Service reports hands ENABLED` and `New VROS control status: hands enabled`. | Status value `1` is the enabled response. |
 | `0x552b0c`, `0x552b28` | Logs `Tracking Service reports hands DISABLED` and `New VROS control status: hands disabled`. | Status value `2` is the disabled response observed on the headset. |
 | `0x5e781c`, `0x5e786c`, `0x5e78bc` | `HandTrackingControlInterface.cpp` references. Setters accept interface version `2`; one stores hand state at object offset `+0x68`, another stores multimodality at `+0x6c`; the getter returns these plus two control flags. | This is a dedicated native HandTrackingControl interface. It is distinct from the hand-pose ring. The exact transaction transport is not recoverable from the stripped call sites. |
+| `0x541314` | Xref to `Failed to initialize HandTrackingControlInterface!`. The preceding branch skips this log when the returned status bit is set; the failure path logs and cleans up. | This is a concrete runtime-side interface initialization diagnostic. It does not appear in the provided worn-run log excerpts, so those excerpts do not identify interface initialization as the failure. Include it in the next complete log capture. |
 | `0x608200` | References `received hand pose data from VROS 10 times without VROS Hands Enabled Status...`. | The runtime has a separate guard for pose data arriving without the control status. The current run is earlier in the pipeline: the tracker dump reports zero hand frames. |
 
 `VROS` is used here as the control/interface name, not as an established Unix
@@ -120,50 +120,110 @@ libraries in the same temp directory.
   makes a general broker-registration failure less likely; it does not prove
   the HAND_TRACKER region's status/control path is correct.
 
-## Ranked fixes and tests
+### TrackingApiGlue hand-service registration guard
 
-### 1. Restore the missing `MrSystemServiceIPCServer` peer (best next test)
+The `TrackingApiGlue` method at `0x155208` keeps its config-record pointer in
+`x24`. At `0x157030` it reads byte `[x24+6]` and branches to `0x1577c4` only
+when the byte is zero. The true branch references
+`TrackingApiGlue registering HandTrackingService` at `0x157044` and proceeds
+into service construction.
 
-The runtime log repeatedly records `MrSystemServiceIPCServer` connection
-failure, and the server is absent from the GSI. This happens in the same
-runtime session as the modality timeout. It is the strongest concrete missing
-platform dependency to test, though static evidence does not prove it owns
-the hand-control response.
+The direct call site found is `0x179338`. Its setup names `worldTracking` at
+`0x1792ac` and stores `1` to source byte `[sp+4]` at `0x1792c4`. Copy helper
+`0x15480c` copies that byte from `[x1+4]` to destination `[x0+6]` at
+`0x154834`/`0x15483c`. This traced call therefore supplies `1` to the gate.
+It does not read a PAL selector or `trackingservice.cfg` to decide the byte.
 
-The v2.10 OTA contains `system_ext/bin/mrsystemservice` and
-`system_ext/etc/init/mrsystemservice.rc`. Its stock init stanza is a
-`late_start` service running as `system` with `camera` group. The binary
-exposes `oculus.internal.IMrSystemService`, camera stream methods, and
-`MrEngine_registerSignalCallback`; its ELF has no explicit
-`MrSystemServiceIPCServer` or RuntimeIPC library reference. Therefore stage
-the complete v2.10 service/dependency closure only as a diagnostic and verify
-that it actually registers the missing endpoint. It may instead require a
-Meta system-server component that is absent from the GSI.
+The `trackingservice.cfg` name is referenced at `0x38f4e4` by a config loader
+which logs the selected file and priority-policy fields such as
+`normalPriority` and `computePriority`. It is a thread-priority config, not an
+identified hand-service enable file. Do not create or edit it to force hand
+registration.
 
-If adding it in HZOS, stage the OTA files through `xr/stage.py`'s existing
-image reader and start it before the v2.10 runtime in `hzxr.sh start`. On the
-headset, check the broker and tracker immediately after startup:
+The parent’s service list lacks
+`horizonos.perception.handtracking.IHandTrackingControl/default`, which
+conflicts with the true byte in the traced construction path. The log names
+`HandTrackingService`; its exact relationship to that Binder service name is
+not proven by a direct string xref. Capture the registration log and later
+`ServiceHost Registering` lines to determine whether the path is skipped, a
+different config instance is used, or Binder publication fails after
+construction:
 
 ```sh
+logcat -b all -d | grep -E 'TrackingApiGlue registering HandTrackingService|TrackingApiGlue registering HandTrackingGlue|ServiceHost Registering|IHandTrackingControl|HandTrackingControlInterface'
+service list | grep -iE 'handtracking|perception'
+```
+
+## Mixed Reality service device-name failure
+
+The parent staged the stock v2.10 `mrsystemservice` and dependencies, but it
+exits with `Fatal error: Unknown device name 24.` before it can provide a
+usable `MrSystemServiceIPCServer`. Static tracing points to an unknown name
+returned by calibration-JSON parsing, rather than a direct system property:
+
+| Address | Evidence | Reading |
+| --- | --- | --- |
+| `libmrengine.so:0x4d24b4` | Xref to `deviceNameFromCalibrationJson: {}`. | This code path logs a device-name value derived from calibration JSON. |
+| `libmrengine.so:0x4d24fc` | Calls `0x227e50` with the extracted string. | `0x227e50` converts the string to the internal device-name enum. |
+| `libmrengine.so:0x228704` | Logs `deviceNameEnumFromNameString: device {}={} not supported.` on the no-match path. | The parser did not recognize the input name. |
+| `libmrengine.so:0x22871c` | `mov w0, #0x18` before returning from the no-match path. | `0x18` is decimal 24, matching the fatal log. |
+| `libmrengine.so:0x542ed0`, table at `0x8202e` | Enum-to-name switch: index 39 returns `AstroHollywood`; index 43 returns `AstroKingsman`; index 44 returns `AstroSeacliff`. | The Quest 2 Hollywood enum is 39 (`0x27`), not 24. |
+
+The exact calibration file path and JSON field name are not recoverable from
+these callsites or the repository. Do not guess a path under `/vendor`,
+`/odm`, or `/data/misc/mrsystemservice`. The durable fix is for the calibration
+JSON producer to return the supported string `AstroHollywood` for this Quest
+2. The current fatal log does not include the input string; if the temporary
+patch below gets the service past startup, inspect subsequent
+calibration/config logs to identify the actual producer and file.
+
+## Ranked fixes and tests
+
+### 1. Temporary Quest 2 fallback for the unknown MR device enum (best next test)
+
+Starting stock `mrsystemservice` is now tested, but it exits before publishing
+its RuntimeIPC endpoint. In `libmrengine.so`, change only the unknown-name
+fallback from enum 24 to enum 39 (`AstroHollywood`) for a Quest 2 diagnostic.
+Add this exact entry to `xr/stage.py`'s existing `CODE_PATCHES` mapping:
+
+```python
+"libmrengine.so": [(0x22871c, bytes.fromhex("00038052"), bytes.fromhex("e0048052"))],
+```
+
+This replaces `mov w0, #0x18` (`00 03 80 52`) with `mov w0, #0x27`
+(`e0 04 80 52`). `libmrengine.so` is staged under `stage/hzlibs/` and loaded
+from `/data/local/tmp/hzxr/hzlibs/libmrengine.so` through the `LD_LIBRARY_PATH`
+that `hzxr.sh start` supplies. Apply it to that staged copy; do not write to
+stock `/odm`. It makes every unrecognized calibration device name look like
+Hollywood, so keep this temporary and Quest 2-specific. It is a diagnostic
+fallback, not a substitute for fixing the calibration JSON input.
+
+The stock v2.10 service and dependency closure are already staged, and
+`hzxr.sh start` launches it before the runtime. Check that it stays alive and
+that the broker publishes its endpoint after applying the fallback:
+
+```sh
+tail -30 /data/local/tmp/hzxr/mrsystemservice.log
 dumpsys oculus.internal.IRuntimeIpcBroker/default | grep -i -A4 -B3 'MrSystemServiceIPCServer'
-logcat -d | grep -E 'MrSystemServiceIPCServer|New VROS control status|Tracking Service reports hands'
+logcat -b all -d | grep -E 'Unknown device name|AstroHollywood|MrSystemServiceIPCServer|TrackingApiGlue registering HandTrackingService|HandTrackingControlInterface|New VROS control status|Tracking Service reports hands'
 dumpsys tracking | grep -E 'frequency_mode|camera_fps|num_frames_received_hand|running_assets_initialized|state_translator'
 ```
 
-Success means the endpoint appears and connects, the runtime reports
-`New VROS control status: hands enabled`, and `dumpsys tracking` advances to a
-nonzero frequency/frame count. If starting stock `mrsystemservice` does not
-register the named endpoint, do not keep changing hand properties; identify
-the v2.10 Android system-server publisher for that RIPC name.
+Success means the service remains running, the endpoint appears and connects,
+the runtime reports `New VROS control status: hands enabled`, and the tracking
+dump advances to a nonzero frequency/frame count. If the service stays up but
+the endpoint does not appear, revisit the RuntimeIPC publisher. If the endpoint
+appears but hand status stays disabled, focus on `IHandTrackingControl`
+publication and the registration logs above.
 
 ### 2. Use the manual-request preference only as a diagnostic
 
 The schema contains `manual_hand_tracking_request_signal` as a Boolean
 cross-user value (`scope=2`) owned by `com.oculus.systemdriver`; it belongs in
 `/data/oculus/preferences/db/user0.db`. The current automatic transition
-already sends a Hands request, so this is lower confidence than restoring the
-missing service. It can test whether the manual-request listener reaches the
-same control path.
+already sends a Hands request, so this is lower confidence than fixing MR
+service startup and checking control-service publication. It can test whether
+the manual-request listener reaches the same control path.
 
 Apply before starting `settingsserver`/the runtime (or through a compatible
 PreferencesService client that notifies listeners):
@@ -199,14 +259,16 @@ runtime uses.
 
 ## Patch decision
 
-No binary patch or preload shim is justified by the present evidence. The
-runtime reaches the request path and reports a separate disabled response;
-forcing a local status bit would only make the runtime assume that the tracker
-started. The stock tracking engine has not yet shown an activation failure
-branch with safe replacement bytes. `libmemorybroker.so` patches already
-address the shared-region access gates and should remain as documented in
+The only new patch candidate is the temporary `libmrengine.so` fallback above:
+it addresses the confirmed `mrsystemservice` fatal before the runtime can
+connect. Do not patch `trackingservice`'s `0x157034` conditional yet; the
+traced config constructor already supplies `1`, so forcing it would not explain
+the observed missing Binder service. Do not patch the runtime's cached VROS
+status, which would make it assume that tracking started. Keep the existing
+`libmemorybroker.so` patches as documented in
 [`MEMORYBROKER_FIX.md`](MEMORYBROKER_FIX.md).
 
-The next device experiment should be the `MrSystemServiceIPCServer` endpoint
-test above. It will distinguish a missing platform control peer from a
-tracker-engine configuration problem before any binary change is considered.
+Best next experiment: patch the staged `libmrengine.so` fallback to enum 39,
+confirm `mrsystemservice` survives and publishes `MrSystemServiceIPCServer`,
+then check whether trackingservice emits the hand-service registration log and
+whether VROS reports hands enabled.
