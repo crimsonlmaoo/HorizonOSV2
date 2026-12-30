@@ -490,3 +490,11 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   Settings so it cannot be sideloaded alongside; runtime path keeps GSI AOSP Settings as Android fallback and the hosted
   v71 SettingsPanelApp (systemux://settings, already working in HZOS Shell 0.4) as the main Settings UI. v71 APK is for
   future image-level integration only. No device change needed.
+
+- 2026-12-30 (device round 4) - Controllers + hand tracking diagnostics (GPT-6 Luna xhigh agent, tracking/controller_check.sh,
+  tracking/handtracking_check.sh, docs/TRACKING_BRINGUP.md) reviewed with parent read-only device run on the headset (display
+  stayed asleep): trackingservice + vendor sensors HAL + IControllerTrackingService/IHandTrackingService running; virtual
+  controller evdev "Quest 2 Touch (stick-free)" (0x2833:0x0002, KEY_TAB/ENTER/BACK) present; Bluetooth OFF so controllers
+  unpaired/asleep; hand tracking state CREATED/frequency zero with all hand props unset (gated by PreferencesManager keys
+  hand_tracking_enabled/opt_in via v71 Settings Hands). trackinginterface_cli absent on GSI. Device results appended to
+  docs/TRACKING_BRINGUP.md. Commit f126862.

@@ -123,3 +123,41 @@ both settings survive a restart and that pairing produces live controller
 pose. The HZOS flat shell's receipt of Android key or joystick events also
 needs an app-level focused-input test. Offline artifact evidence does not
 settle any of those results.
+
+
+## Device verification (2026-12-30, parent, headset on GSI, display asleep, read-only)
+
+Both scripts ran on the headset as root (display stayed asleep); outputs kept in
+the temp device-test lane. Summary of what the live GSI reports:
+
+**Controllers**
+- `trackingservice` (pid 2598) and `vendor.oculus.hardware.sensors@1.0-service` (pid 1792) are running;
+  vendor HIDL `IControllerProvider`, `IControllerPerceptionProvider`, `IControllerTrackingService` are registered.
+- One virtual controller input device exists: `/dev/input/event2` named `Quest 2 Touch (stick-free)`,
+  `bus=0x0006 vendor=0x2833 product=0x0002`, a KEYBOARD-class device currently exposing only
+  `KEY_TAB`, `KEY_ENTER`, `KEY_BACK` (mapped through `Generic.kl`). This is what `trackingservice`/vendor
+  exposes to Android when the controller stack is up; no other Touch evdev (no stick/trigger axes) appeared,
+  consistent with the controllers being asleep/unpaired at check time (Bluetooth state OFF, `mEnableExternal=true`,
+  Bluetooth service not connected; no recent pairing logs).
+- `ro.device.feature.tracking.default_controller_type=JEDI`; `trackinginterface_cli` is NOT present on this
+  GSI image (`/system_ext/bin/trackinginterface_cli`), so the vendor pose CLI section is empty.
+- Interpretation: the vendor controller/tracking stack is alive on the GSI, but a controller must be paired
+  and awake (BLE/Bluetooth from the headset UI/companion or the vendor pairing API) before full button/stick
+  events appear on the Android input device. Not yet tested toggling Bluetooth on or pairing via the Settings
+  panel on GSI.
+
+**Hand tracking**
+- `IHandTrackingService/default` is registered by trackingservice; tracking dump shows hand state
+  `state_translator: CREATED`, `frequency_mode: zero`, `num_frames_received_hand: 0`, `valid_hand_poses: [0,0]`,
+  `camera_fps: 0`, `color_camera_initialized: false`, `running_assets_initialized: false`, calibration not
+  loaded; `HandTrackingStream` ashmem regions exist.
+- All hand-related properties are unset (no `persist.ovr.tracking.handtracking.use_pal`, no device-config
+  overrides). This matches the offline finding: hand tracking is gated by the Oculus `PreferencesManager`
+  keys `hand_tracking_enabled` / `hand_tracking_opt_in` (v71 Settings -> Hands, route
+  `systemux://settings/hands?setting=hands_hand_tracking`), not by system properties, and the tracker
+  stays in CREATED/zero-frequency until that preference is enabled through a working preferences stack.
+- Next parent step: with the display awake, open the hosted v71 Settings panel -> Hands and toggle hand
+  tracking on, then rerun `handtracking_check.sh` and look for non-zero `frequency_mode`, camera fps and
+  frame counters. (The v2.10 `hzxr_settingsserver` currently denies per-key permissions for the XR uid and
+  `hzxr_prefs.so` breaks PrefStore upgrade, so preference writes to v71 keys still need the XR Preferences
+  fix before this can be confirmed.)
