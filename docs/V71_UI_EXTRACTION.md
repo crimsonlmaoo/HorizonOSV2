@@ -301,6 +301,23 @@ ran a GSI smoke test on 2026-12-30 with `VrShell.apk` (`com.oculus.vrshell`, 88,
   successful install alone would not establish VR initialization or compositor operation.
 - Test logs/screenshots are in ignored `artifacts/device-tests/` (`vrshell-v71-attempt-*.png`,
   `tracking-cli-*.txt`).
+- **2026-12-30 follow-up — Oculus framework classes exposed to VrShell:** after the GSI was
+  booted with the HZOS-patched diagnostic boot image (see `docs/IMAGE_SURGERY.md`), the four
+  jars and `hzos-oculus-framework-libraries.xml` from `image/build_hzos_gsi.py` are live in the
+  GSI. The stock VrShell manifest has no `<uses-library>`, so the shared library was still not
+  linked; `ui/v71-port/patch_vrshell_manifest.py` inserts
+  `<uses-library android:name="com.oculus.os.platform" android:required="false" />` as the
+  first child of `<application>` in the binary AXML (string-pool/resource-map aware), and the
+  APK is re-signed with the HZOS debug key. Result: `adb install -r -d
+  artifacts\v71-quick\work\VrShell-useslib-resigned.apk` succeeds; `am start -n
+  com.oculus.vrshell/.MainActivity` starts the process, `nativeloader` logs `Configuring clns-6
+  for other apk /system_ext/framework/com.oculus.os.platform.jar`, `dumpsys activity` shows
+  `com.oculus.vrshell/.MainActivity` resumed, and there is no `NoClassDefFoundError`. The
+  process then blocks in BinderClient retry loops — `Failed to connect to service
+  PreferencesService scheduling retry` and `Failed to connect to service vrfocus scheduling
+  retry` — and never draws; HZOS Shell stays the visible frame. Next work: provide the Oculus
+  OS binder services (PreferencesService, vrfocus, …), permissions and VR compositor/runtime
+  integration (or HorizonCompat equivalents), not just the jars/manifest.
 
 For a local GSI smoke check, a parent can copy one sound and one image to a temporary location
 and inspect playback/rendering separately from APK execution, using exact paths from

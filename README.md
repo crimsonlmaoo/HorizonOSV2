@@ -152,14 +152,24 @@ the base-coding flow.
   5,944 icons/drawables, 215 fonts, 216 native libraries; 7,588 files / 1.22 GB local artifacts;
   manifest `artifacts/v71-ui/51203760112800150/manifest.json`; see `docs/V71_UI_EXTRACTION.md` and
   `docs/WORKSTREAMS.md`). Current-stock v2.10 OTA is downloaded/verified but not extracted/compared.
-- **v71 VrShell on the GSI:** raw OTA APK is missing its v2 signature block; a locally re-signed
-  copy installs as a user app but crashes at launch with missing
-  `com.oculus.os.PreferencesManager`. Stock `system_ext/framework/{com.oculus.os.platform.jar,
-  ocui.jar,oculus-system-services.jar,vros-framework.jar}` and Oculus system services must be
-  integrated into the HZOS system image rather than side-loaded. HZOS Shell v0.2 stays as the
-  de-Lineaged placeholder home until then.
+- **HZOS GSI image surgery boots (`bc=1`):** `image/build_hzos_gsi.py` + the HZOS-patched
+  diagnostic boot image built by `tools/device/build_diagnostic_gsi_boot.py` (from v134; fixes
+  the default-namespace flattened-APEX problem caused by the GSI's forced
+  `ro.apex.updatable=true`) booted on the headset: HZOS Shell is HOME, removed Lineage/user
+  apps are absent, the four v71 Oculus framework jars + shared-library XML and v71 sounds are
+  installed. Evidence: [evidence/hzos-gsi-test2-boot.png](evidence/hzos-gsi-test2-boot.png),
+  `docs/IMAGE_SURGERY.md`.
+- **v71 VrShell on the GSI:** raw OTA APK is missing its v2 signature block; after local
+  re-signing it installs. With the Oculus jars/permission XML in the GSI and
+  `ui/v71-port/patch_vrshell_manifest.py` adding `<uses-library
+  android:name="com.oculus.os.platform" android:required="false"/>` to the binary manifest,
+  `com.oculus.vrshell/.MainActivity` starts and the class loader loads
+  `/system_ext/framework/com.oculus.os.platform.jar` (no `NoClassDefFoundError`). It then
+  blocks retrying missing Oculus binder services `PreferencesService` and `vrfocus` and does not
+  draw; HZOS Shell v0.2 stays the visible home until Oculus system services/compositor (or
+  HorizonCompat equivalents) exist.
 - **Not yet done:** HZOS AOSP system image build, booting the HZOS-built kernel together with a
-  working HZOS system image, real v71 UI/runtime integration (Oculus framework
-  jars/services/compositor), wiring Quest sounds/icons into a distributable HZOS UI,
-  controllers/hand tracking bring-up, attestation/auth validation, driver/HAL bring-up beyond
-  the legacy v134 tracking base.
+  working HZOS system image, real v71 UI/runtime integration (Oculus system services including
+  `PreferencesService`/`vrfocus`, permissions, compositor/runtime), wiring Quest sounds/icons
+  into a distributable HZOS UI, controllers/hand tracking bring-up, attestation/auth
+  validation, driver/HAL bring-up beyond the legacy v134 tracking base.

@@ -261,6 +261,33 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   `com.oculus.vrshell/HomeActivity` on stock Horizon OS. Evidence:
   `artifacts/device-tests/kernel-test-step7.txt`. No flash; reboot returns to stock kernel.
 
+- 2026-12-30 — **Device test — HZOS GSI surgery boots (`bc=1`) + VrShell class-loading
+  breakthrough.** Parent diagnosed the failed HZOS GSI boot: the GSI init's TrebleDroid
+  `LoadProperties` patch forces `ro.apex.updatable=true`, so the compat/helper's flattened-APEX
+  mounts stay in the bootstrap namespace while PID1 switches to the default namespace; there
+  `/apex/com.android.runtime` and `/apex/com.android.sdkext` are missing and
+  linkerconfig/derive_sdk/derive_classpath fail (zygote aborts with empty BOOTCLASSPATH). Fixed
+  with `tools/device/build_diagnostic_gsi_boot.py` (offline; builds
+  `artifacts/boot/hzos-diagnostic-v137-apexflat.img` from v134: binds the static apex helper
+  over `/system/bin/apexd` so the late-fs service runs it in the default namespace, mounts
+  flattened-only APEXes, execs real apexd for `.capex`/apexservice, and points
+  `apexd-snapshotde` at `/dev/claude-real-apexd`). With `artifacts/gsi/hzos-gsi-test2.img`
+  (SHA-256 `8c690f3a...e4fdf7`) the GSI reached `sys.boot_completed=1` in ~22 s:
+  `zygote`/`surfaceflinger`/`servicemanager` running, `apexd.status=ready`,
+  `/data/system/environ/classpath` written (3,667 B), PID1 `/apex` has 94 mounts, HOME role
+  `org.hzos.shell`, removed Lineage/user apps absent, 4 Oculus jars + permission XML present,
+  24 v71 audio-ui files; screenshot `evidence/hzos-gsi-test2-boot.png`; verify log
+  `artifacts/device-tests/gsi-test2-boot-verify.txt`. Removed the inert classpath-rc and
+  build.prop experiments from `image/build_hzos_gsi.py`; `docs/IMAGE_SURGERY.md` rewritten.
+  **VrShell:** added `ui/v71-port/patch_vrshell_manifest.py` (binary AXML insert of
+  `<uses-library android:name="com.oculus.os.platform" android:required="false"/>`) and re-signed
+  the APK with the HZOS debug key (`artifacts/v71-quick/work/VrShell-useslib-resigned.apk`).
+  It installs, `com.oculus.vrshell/.MainActivity` resumes, `nativeloader` loads
+  `/system_ext/framework/com.oculus.os.platform.jar`, and there is no `NoClassDefFoundError`;
+  the process then waits on missing Oculus binder services (`PreferencesService`, `vrfocus`)
+  and never draws (HZOS Shell stays visible). Next: Oculus system services/compositor or
+  HorizonCompat equivalents. No flash; one-shot DSU + temporary `fastboot boot` only.
+
 ## Integration contract
 
 - **No overlapping writes.** If a child needs a change in another workstream's path, it documents

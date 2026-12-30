@@ -1,0 +1,56 @@
+# 2026-12-30 HZOS GSI + v71 VrShell (uses-library) test
+
+Device: Quest 2 hollywood, serial 1WMHHB66CG1417
+Transport: one-shot DSU of artifacts\gsi\hzos-gsi-test2.img + temporary fastboot boot of
+artifacts\boot\hzos-diagnostic-v137-apexflat.img. No partition flashed.
+
+## GSI boot
+sys.boot_completed=1 (reached ~22 s after fastboot boot)
+apexd.status=ready
+init.svc.zygote=running, init.svc.zygote_secondary=running, init.svc.surfaceflinger=running
+/data/system/environ/classpath exists (3667 bytes)
+PID1 /apex mount count: 94 (flattened-only modules + 21 compressed packages)
+pm path org.hzos.shell -> package:/system/system_ext/priv-app/HzosShell/HzosShell.apk
+HOME role holders: org.hzos.shell
+resolve HOME: org.hzos.shell/.ShellActivity
+mCurrentFocus=Window{... u0 org.hzos.shell/org.hzos.shell.ShellActivity}
+Removed apps absent: lineagesetupwizard, lineageparts, trebuchet, aperture, eleven, jelly,
+  recorder, audiofx (only RRO overlays org.lineageos.aperture.frameworksbaseoverlay and
+  org.lineageos.lineageparts.auto_generated_rro_product__ remain)
+/system/system_ext/framework: com.oculus.os.platform.jar 952169, ocui.jar 16633,
+  oculus-system-services.jar 8205952, vros-framework.jar 462375
+/system/system_ext/etc/permissions/hzos-oculus-framework-libraries.xml 170 bytes
+/product/media/audio/ui: 24 files
+Screenshot: evidence/hzos-gsi-test2-boot.png
+
+## VrShell v71 (71.0.0.585.529, package com.oculus.vrshell)
+Stock manifest re-signed APK (artifacts\v71-quick\work\VrShell-resigned.apk):
+  install: Success
+  am start -n com.oculus.vrshell/.MainActivity
+  FATAL EXCEPTION: main
+  java.lang.NoClassDefFoundError: Failed resolution of: Lcom/oculus/os/PreferencesManager;
+  Caused by: java.lang.ClassNotFoundException: com.oculus.os.PreferencesManager
+  focus stayed org.hzos.shell/.ShellActivity
+
+Manifest-patched APK (ui\v71-port\patch_vrshell_manifest.py adds
+<uses-library android:name="com.oculus.os.platform" android:required="false"/>),
+re-signed with HZOS debug key -> artifacts\v71-quick\work\VrShell-useslib-resigned.apk:
+  install: Success
+  am start -n com.oculus.vrshell/.MainActivity
+  logcat (pid 4798):
+    D nativeloader: Configuring clns-6 for other apk /system_ext/framework/com.oculus.os.platform.jar. target_sdk_version=29, uses_libraries=ALL, ...
+    D nativeloader: Configuring clns-7 for other apk /data/app/.../com.oculus.vrshell-.../base.apk. ...
+    V GraphicsEnvironment: com.oculus.vrshell is not listed in per-application setting
+    D BinderClient: Failed to connect to service PreferencesService scheduling retry
+    D BinderClient: Failed to connect to service vrfocus scheduling retry
+  crash buffer: empty (no crash)
+  process alive: u0_a170 4798 ... com.oculus.vrshell
+  dumpsys activity activities:
+    ResumedActivity: ActivityRecord{... u0 com.oculus.vrshell/.MainActivity t8}
+  screen still showed HZOS Shell (VrShell never drew; stuck waiting for Oculus binder services)
+
+## Not present / next blockers
+- Oculus OS binder services: PreferencesService, vrfocus (and other oculus-system-services /
+  VR compositor/runtime pieces) are not implemented in the GSI.
+- No Oculus native framework .so files were injected; VrShell's APK-embedded libs load via its
+  classloader only when the process gets past service initialization.
