@@ -73,23 +73,40 @@ install)
     writable
     touch $SYSEXT/.hzxr 2>/dev/null || { echo "system_ext is not writable"; exit 1; }
     rm -f $SYSEXT/.hzxr
-    need=$(du -sk "$HERE/system_ext" | cut -f1)
+    (cd "$HERE/system_ext" && find . -type f) | sed 's|^\./||' >"$HERE/files.txt"
+    # Only count the files that are new or changed: system_ext is small and re-installing an unchanged tree
+    # otherwise fails the free-space check once the first copy is in place.
+    need=0
+    while read -r file; do
+        src="$HERE/system_ext/$file"; dst="$SYSEXT/$file"
+        if [ ! -e "$dst" ] || ! cmp -s "$src" "$dst"; then
+            if [ ! -e "$dst" ] || grep -qx "$dst" "$LIST"; then
+                size=$(stat -c %s "$src" 2>/dev/null || echo 0)
+                need=$((need + (size + 4095) / 1024 + 4))
+            fi
+        fi
+    done <"$HERE/files.txt"
     free=$(df -k $SYSEXT | tail -1 | awk '{print $4}')
-    [ "$free" -gt "$((need + 4096))" ] || { echo "need ${need}K, only ${free}K free"; exit 1; }
+    [ "$free" -gt "$((need + 2048))" ] || { echo "need ${need}K, only ${free}K free"; exit 1; }
     [ -f "$LIST" ] || : >"$LIST"
     copy() { # source target mode
         # Never replace something this script did not put there.
         if [ -e "$2" ] && ! grep -qx "$2" "$LIST"; then echo "kept existing $2"; return; fi
+        # Identical files are left alone: saves flash and avoids "Text file busy" on running daemons.
+        if [ -e "$2" ] && cmp -s "$1" "$2"; then return; fi
         mkdir -p "$(dirname "$2")"
         cp "$1" "$2" && chmod "$3" "$2" && chown 0:0 "$2" || { echo "copy failed: $2"; exit 1; }
         grep -qx "$2" "$LIST" || echo "$2" >>"$LIST"
     }
-    (cd "$HERE/system_ext" && find . -type f) | sed 's|^\./||' >"$HERE/files.txt"
     while read -r file; do
         mode=0644; case "$file" in bin/*) mode=0755 ;; esac
         copy "$HERE/system_ext/$file" "$SYSEXT/$file" $mode
     done <"$HERE/files.txt"
-    for file in "$HERE"/system_etc/*; do copy "$file" "/system/etc/$(basename "$file")" 0644; done
+    for file in "$HERE"/system_etc/*; do [ -f "$file" ] && copy "$file" "/system/etc/$(basename "$file")" 0644; done
+    for file in "$HERE"/system_etc/init/*.rc; do
+        [ -f "$file" ] && copy "$file" "/system/etc/init/$(basename "$file")" 0644
+    done
+    restorecon /system/etc/init/hzxr_memorybroker.rc 2>/dev/null
     # The stock linker is patched to read system_ext's public.libraries-{meta,oculus}.txt; the GSI's bionic
     # only reads the standard /system/etc/public.libraries.txt. Without this block a data app (FlatXr ->
     # libopenxr_forwardloader.so -> OsSdkLoader) cannot dlopen libossdk.oculus.so / libripcmanager.oculus.so
@@ -184,11 +201,25 @@ start)
             echo "WARNING: could not resolve $RUNTIME uid; preference schema not seeded"
         fi
     fi
+    # IMemoryBrokerService/default is normally registered by stock system_server (Oculus MemoryBrokerService).
+    # At boot /system/etc/init/hzxr_memorybroker.rc starts hzxr_memorybroker at early-boot; if that did not happen
+    # (e.g. installed after boot), spawn it now. It must exist before trackingservice's host connection registers.
+    if ! service check oculus.internal.tracking.IMemoryBrokerService/default | grep -q ': found'; then
+        spawn memorybroker $SYSEXT/bin/hzxr_memorybroker
+        i=0
+        while [ $i -lt 10 ] && ! service check oculus.internal.tracking.IMemoryBrokerService/default | grep -q ': found'; do
+            sleep 1; i=$((i + 1))
+        done
+    fi
     spawn settingsserver env LD_PRELOAD=$SYSEXT/lib64/log.so:$SYSEXT/lib64/hzxr_prefs.so $SYSEXT/bin/hzxr_settingsserver; wait_service PreferencesService
     spawn vrfocusserver $SYSEXT/bin/hzxr_vrfocusserver;                 wait_service vrfocus
     java_tool ipchelper RuntimeIpcHelper;                               wait_service runtimeipchelper
     # Stub for system_server's interoperable_volumetric_window (ClientMgr init waits on it forever on the GSI).
-    java_tool vwrstub VolumetricStub;                                   wait_service interoperable_volumetric_window
+    # hzxr_memorybroker (early-boot) also registers this service natively so memorybroker::registerService() can
+    # finish before trackingservice starts; only launch the Java stub if that did not happen.
+    if ! service check interoperable_volumetric_window | grep -q ': found'; then
+        java_tool vwrstub VolumetricStub;                               wait_service interoperable_volumetric_window
+    fi
     spawn vrdevice $SYSEXT/bin/hzxr_vrdevicemanagerserver;              wait_service vrdevice
     spawn runtimeipcbroker $SYSEXT/bin/hzxr_runtimeipcbroker
     wait_service oculus.internal.IRuntimeIpcBroker/default || { tail -5 "$HERE/runtimeipcbroker.log"; exit 1; }

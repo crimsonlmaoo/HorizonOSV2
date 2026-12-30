@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.hzos.flatxr"
     android:versionCode="1" android:versionName="0.1">
     <uses-permission android:name="com.oculus.permission.READ_SETTINGS" />
+    <!-- Oculus MemoryBrokerService requires RECORD_AUDIO (runtime permission) before it hands out the
+         HEAD/HAND_TRACKER shared-memory regions; without it the OSSDK head tracker stays unmapped/invalid. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <queries>
         <package android:name="com.oculus.systemdriver" />
     </queries>

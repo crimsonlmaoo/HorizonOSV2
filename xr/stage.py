@@ -59,7 +59,9 @@ DAEMONS = {  # stock binary -> name on the GSI
 }
 # dlopen()ed by name from the runtime, libossdk or its lazy loader.
 DLOPEN = ("libossdk.oculus.so", "libripcclient.oculus.so", "libruntimeipcservice.so",
-          "libosndk.libripcmanager.lazy.so", "libosndk.lazy.so", "libtrackingserviceclients.so")
+          "libosndk.libripcmanager.lazy.so", "libosndk.lazy.so", "libtrackingserviceclients.so",
+          # v2.10 framework-side memory broker implementation: loaded by hzxr_memorybroker (see tools/memorybroker_daemon.cpp)
+          "libmemorybroker.so")
 CONFIG = ("system/system/etc/device_props.json", "system/system/etc/display.conf")
 FRAMEWORK_JARS = ("com.oculus.os.platform.jar", "hzos-framework.jar")
 SHIM, FMQ, STOCK_OSNDK = "log.so", "fmq.so", "lazy.so"  # suffixes of liblog.so, libfmq.so, libosndk.lazy.so
@@ -68,6 +70,13 @@ CODE_PATCHES = {
     # that interface, so on the GSI it jumps past the vtable. Always take the existing "Cannot get
     # package_native service" branch (cbz x8 -> b), which leaves the version empty and carries on.
     "hzxr_runtimeipcbroker": [(0x7CAC, bytes.fromhex("081200b4"), bytes.fromhex("90000014"))],
+    # libmemorybroker.so MemoryBrokerService::getSharedMemoryFileDescriptor:
+    #     tbz w0, #0, 0x1850c   (TrackingApiSuppressor::allows() == false -> EX_SECURITY "request throttled")
+    # The suppressor/access monitor is driven by Meta's system_server (VR focus, app ops, allowlist). In our
+    # hzxr_memorybroker daemon it throttles the runtime and OpenXR apps (they are not "ALLOWLISTED"), so their
+    # head-tracker/heart-hand shared memory stays unmapped (getHeadTrackerState() invalid -> frozen view). NOP the
+    # branch so the region lookup proceeds. Device-tested 2026-12-30.
+    "libmemorybroker.so": [(0x184AC, bytes.fromhex("00030036"), bytes.fromhex("1f2003d5"))],
 }
 STOCK_FACTORY, ASYNC_FACTORY = "androidx.core.app.CoreComponentFactory", "com.hzos.xr.app.AsyncRuntimeAppFactory"
 EVENT_FLAG = "_ZN7android8hardware9EventFlag15createEventFlagEilPPS1_"
@@ -146,6 +155,12 @@ def build_libs():
             if images.has(path):
                 return path, images.read(path)
         return None, None
+
+    # hzxr_memorybroker hosts IMemoryBrokerService/default. The GSI's AOSP system_server does not have the
+    # Oculus MemoryBrokerService, so trackingservice's host connection cannot register shared-memory regions and
+    # head-tracker clients (runtime / OpenXR apps) get null regions (getHeadTrackerState() always invalid).
+    write(STAGE / "system_etc/init/hzxr_memorybroker.rc",
+          (HERE / "init/hzxr_memorybroker.rc").read_bytes().replace(b"\r\n", b"\n"))
 
     public = []
     for name in ("public.libraries-meta.txt", "public.libraries-oculus.txt"):
@@ -412,6 +427,10 @@ def build_tools():
         archive.write(build_dex(sorted((HERE / "java").glob("*.java")), "tools"), "classes.dex")
     run(clang_plus_plus(find_ndk()), "--target=aarch64-linux-android29", "-x", "c", "-O2", "-Wall", "-Werror",
         "-nostdlib++", "-o", STAGE / "tools/setro", HERE / "shim/setro.c")
+    # Hosts IMemoryBrokerService/default at early-boot (the GSI's system_server does not provide it).
+    run(clang_plus_plus(find_ndk()), "--target=aarch64-linux-android29", "-O2", "-Wall", "-Werror", "-fPIE", "-pie",
+        "-static-libstdc++", "-o", STAGE / "system_ext/bin/hzxr_memorybroker",
+        HERE / "tools/memorybroker_daemon.cpp", "-llog", "-ldl")
     for script in (HERE / "scripts").glob("*.sh"):
         write(STAGE / "tools" / script.name, script.read_bytes().replace(b"\r\n", b"\n"))
     # Preference schema SQL for PreferencesService, generated from the runtime APK's own raw resources.
