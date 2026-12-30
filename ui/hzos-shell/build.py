@@ -14,28 +14,17 @@ import zipfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 APP = pathlib.Path(__file__).resolve().parent
 BUILD = APP / "build"
-DEFAULT_V71_UI_ROOT = ROOT / "artifacts" / "v71-ui" / "51203760112800150"
+V71_BUILD = "51203760112800150"
+DEFAULT_V71_UI_ROOT = ROOT / "artifacts" / "v71-ui" / V71_BUILD
 
 
 # Source paths are from the v71 extraction manifest. These local-only resources are copied
 # into BUILD at build time and are never part of the tracked source tree.
 V71_RESOURCES = {
-    "drawable-nodpi/hzos_icon_calendar.png":
-        "system/framework/framework-res.apk!/res/drawable-xxhdpi-v4/ic_perm_group_calendar.png",
-    "drawable-nodpi/hzos_icon_clock.png":
-        "system/framework/framework-res.apk!/res/drawable-xxhdpi-v4/ic_perm_group_system_clock.png",
-    "drawable-nodpi/hzos_icon_messaging.png":
-        "system/framework/framework-res.apk!/res/drawable-xxhdpi-v4/ic_perm_group_messages.png",
-    "drawable-nodpi/hzos_icon_phone.png":
-        "system/framework/framework-res.apk!/res/drawable-xxhdpi-v4/ic_perm_group_phone_calls.png",
-    "drawable-nodpi/hzos_icon_settings.png":
-        "system_ext/priv-app/Settings/Settings.apk!/res/mipmap-xxxhdpi-v4/ic_launcher_settings.png",
-    "drawable-nodpi/hzos_icon_quest_glyph.png":
-        "system_ext/priv-app/VrShell/VrShell.apk!/assets/icons/meta_icon_foreground.png",
-    "raw/hzos_ui_focus.ogg": "product/media/audio/ui/Effect_Tick.ogg",
-    "raw/hzos_ui_click.ogg": "product/media/audio/ui/KeypressStandard.ogg",
-    "raw/hzos_ui_back.ogg": "product/media/audio/ui/KeypressDelete.ogg",
-    "raw/hzos_ui_panel_open.ogg": "product/media/audio/ui/KeypressReturn.ogg",
+    "raw/hzos_environment.jpg": "system_ext/priv-app/ShellEnv/ShellEnv.apk!/assets/skybox1.jpg",
+    "raw/hzos_ui_press.ogg": "system_ext/priv-app/VrShell/VrShell.apk!/assets/audio/shell_ui_button_general.ogg",
+    "raw/hzos_ui_show.ogg": "system_ext/priv-app/VrShell/VrShell.apk!/assets/audio/shell_ui_show.ogg",
+    "raw/hzos_ui_hide.ogg": "system_ext/priv-app/VrShell/VrShell.apk!/assets/audio/shell_ui_hide.ogg",
 }
 
 
@@ -65,11 +54,13 @@ def stage_v71_resources(destination: pathlib.Path) -> int:
     v71_root = pathlib.Path(os.environ.get("HZOS_V71_UI_ROOT", str(DEFAULT_V71_UI_ROOT)))
     manifest_path = v71_root / "manifest.json"
     if not manifest_path.is_file():
-        print(f"v71 UI assets unavailable at {v71_root}; using built-in icons and silent UI")
+        print(f"v71 UI assets unavailable at {v71_root}; using a plain backdrop and silent UI")
         return 0
 
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("build_id") != V71_BUILD:
+            raise RuntimeError(f"{v71_root} is build {manifest.get('build_id')}, not Quest 2 v71 {V71_BUILD}")
         records = manifest.get("files", [])
         staged_by_source = {
             record.get("source_path"): record.get("staged_path")
@@ -77,7 +68,7 @@ def stage_v71_resources(destination: pathlib.Path) -> int:
             if isinstance(record, dict)
         }
     except (OSError, ValueError, AttributeError) as error:
-        print(f"v71 UI manifest could not be read ({error}); using built-in icons and silent UI")
+        print(f"v71 UI manifest could not be read ({error}); using a plain backdrop and silent UI")
         return 0
 
     copied = 0
@@ -151,7 +142,7 @@ def main() -> int:
     link_command = [str(aapt2), "link", "-o", str(unsigned), "-I", str(android_jar),
          "--manifest", str(manifest), "--java", str(linked_java),
          "--min-sdk-version", "29", "--target-sdk-version", "34",
-         "--version-code", "1", "--version-name", "0.2", "--auto-add-overlay",
+         "--version-code", "3", "--version-name", "0.3", "--auto-add-overlay",
          *resource_archives]
     run(link_command)
 

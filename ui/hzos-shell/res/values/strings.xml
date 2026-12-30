@@ -1,6 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">HZOS Shell</string>
-    <string name="home_title">Your space</string>
-    <string name="home_subtitle">Launch an app or open a quick panel.</string>
 </resources>

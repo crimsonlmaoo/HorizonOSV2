@@ -6,10 +6,39 @@
     <uses-feature android:name="android.software.home_screen" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
+    <!-- Guards the hosted v71 panel services; see ui/hzos-panel-host. Only apps signed with the
+         HZOS Shell key can hold it. -->
+    <permission
+        android:name="org.hzos.permission.HOST_V71_PANEL"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="org.hzos.permission.HOST_V71_PANEL" />
+
+    <!-- v71's preference and focus services check these. Stock v71 defines them in
+         com.oculus.os.platform-res, which the GSI does not have. -->
+    <permission
+        android:name="com.oculus.permission.READ_SETTINGS"
+        android:protectionLevel="signature" />
+    <permission
+        android:name="com.oculus.permission.WRITE_SETTINGS"
+        android:protectionLevel="signature" />
+    <permission
+        android:name="com.oculus.permission.READ_FOCUS_STATE"
+        android:protectionLevel="signature" />
+
+    <!-- Granted only when the image installs HZOS Shell as a privileged app. -->
+    <uses-permission android:name="android.permission.MODIFY_DAY_NIGHT_MODE" />
+
     <queries>
+        <package android:name="com.oculus.panelapp.library" />
+        <package android:name="com.oculus.panelapp.settings" />
+        <package android:name="com.oculus.systemux" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="com.oculus.intent.category.VR" />
         </intent>
     </queries>
 
@@ -22,14 +51,20 @@
         android:usesCleartextTraffic="false">
         <activity
             android:name=".ShellActivity"
-            android:configChanges="keyboardHidden|orientation|screenSize|uiMode"
+            android:configChanges="density|fontScale|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:exported="true"
-            android:screenOrientation="landscape">
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:windowSoftInputMode="adjustNothing|stateHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="org.hzos.shell.action.OPEN_ROUTE" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
     </application>

@@ -1,200 +1,182 @@
 package org.hzos.shell;
 
 import android.app.Activity;
-import android.media.AudioAttributes;
-import android.media.AudioManager;
-import android.media.SoundPool;
-import android.content.ActivityNotFoundException;
+import android.app.ActivityOptions;
+import android.app.UiModeManager;
 import android.content.ComponentName;
 import android.content.Intent;
-import android.content.IntentFilter;
-import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.RadialGradient;
-import android.graphics.Shader;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
-import android.os.BatteryManager;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.widget.Button;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
-import java.text.SimpleDateFormat;
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.Date;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Set;
 
 /**
- * A clean-room, AOSP-only home shell for a dual-eye shared-panel VR display.
+ * HZOS home: the real v71 Library panel, with the real v71 Settings and Quick settings panels.
  *
- * On a single 3664x1920 panel where the left half feeds the left lens and the
- * right half feeds the right lens, the home UI is rendered once per eye half
- * (identical side-by-side panes) so each eye sees a complete, correctly scaled
- * interface. On an ordinary single-view display it renders one pane.
+ * The panels are the v71 apps themselves, hosted through {@link PanelSession}. HZOS only adds what
+ * VrShell would otherwise provide around them: the backdrop, a switcher strip and a recovery card.
+ *
+ * The headset's 3664x1920 panel feeds the left lens from its left half and the right lens from its
+ * right half, so everything is shown once per half. An ordinary display gets one pane.
  */
-public final class ShellActivity extends Activity {
-    private static final String TAG = "HzosShell";
-    private static final int MAX_APP_TILES = 12;
-    /** Global UI scale; the per-eye pane already halves the layout width. */
-    private static final float UI_SCALE = 0.90f;
-    private final Handler handler = new Handler();
-    private final SimpleDateFormat clockFormat = new SimpleDateFormat("EEE, MMM d  ·  h:mm a", Locale.getDefault());
-    private final List<TextView> clockViews = new ArrayList<>();
-    private final List<TextView> batteryViews = new ArrayList<>();
-    private final List<FrameLayout> panes = new ArrayList<>();
-    private final List<View> activePanels = new ArrayList<>();
-    private FrameLayout root;
-    private SoundPool soundPool;
-    private final Set<Integer> loadedSounds = new HashSet<>();
-    private int focusSound;
-    private int clickSound;
-    private int backSound;
-    private int panelOpenSound;
-    private long lastFocusSoundAt;
+public final class ShellActivity extends Activity implements PanelSession.Listener {
+    /** Opens a v71 route, for example from the Navigator bar. Extras: "route" and optional "uri". */
+    public static final String ACTION_OPEN_ROUTE = "org.hzos.shell.action.OPEN_ROUTE";
 
-    private final Runnable clockTick = new Runnable() {
-        @Override public void run() {
-            String clock = clockFormat.format(new Date());
-            String battery = readBatteryLabel();
-            for (TextView view : clockViews) view.setText(clock);
-            for (TextView view : batteryViews) view.setText(battery);
-            handler.postDelayed(this, 30_000L);
-        }
+    private static final String TAG = "HzosShell";
+    private static final ComponentName DEVICE_SETUP = new ComponentName("com.oculus.systemux",
+            "com.oculus.panelapp.devicepairing.DevicePairingActivity");
+    private static final ComponentName NAVIGATOR_BAR = new ComponentName("com.oculus.panelapp.library",
+            "com.oculus.navigator.app.SystemBarActivity");
+    private static final int NAVIGATOR_BAR_WIDTH = 1794;
+    private static final int NAVIGATOR_BAR_HEIGHT = 82;
+
+    /** Share of one eye's width the panel covers; wider panels blur towards the lens edge. */
+    private static final float PANEL_WIDTH_FRACTION = 0.78f;
+    private static final long[] RETRY_DELAYS_MS = {2_000L, 5_000L, 15_000L};
+    private static final long STABLE_SESSION_MS = 60_000L;
+    private static final long NOTICE_MS = 4_000L;
+
+    private static final int TEXT = 0xFFF2F2F2;
+    private static final int TEXT_SECONDARY = 0xFFB8BCC2;
+    private static final int SURFACE = 0xEB1C1E20;
+    private static final int PRESSED = 0x40FFFFFF;
+
+    private static final class Pane {
+        FrameLayout frame;
+        PanelView panel;
+        LinearLayout card;
+        TextView cardTitle;
+        TextView cardText;
+        LinearLayout cardActions;
+        TextView notice;
+        View apps;
+    }
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final List<Pane> panes = new ArrayList<>();
+    private UiSounds sounds;
+    private PanelKeyboard keyboard;
+    private Rect panelBounds;
+    private int densityDpi;
+
+    private PanelSession library;
+    /** Settings or Quick settings, shown instead of the Library. */
+    private PanelSession overlay;
+    private PanelSession announced;
+    private long libraryStartedAt;
+    private int libraryFailures;
+    private String libraryError;
+    private String overlayError;
+    private V71Panel failedOverlay;
+    private boolean started;
+
+    private final Runnable startLibrary = () -> startLibrary("");
+    private final Runnable hideNotice = () -> {
+        for (Pane pane : panes) pane.notice.setVisibility(View.GONE);
     };
 
+    @SuppressWarnings("deprecation")
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        initializeSounds();
         setImmersiveMode();
-        setContentView(R.layout.activity_shell);
-        root = findViewById(R.id.shell_root);
-        root.setBackgroundColor(0xFF080B13);
-        root.setFocusableInTouchMode(true);
-        root.setKeepScreenOn(true);
-        root.addView(new EnvironmentBackground(), new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        sounds = new UiSounds(this);
 
-        int width = getResources().getDisplayMetrics().widthPixels;
-        int height = getResources().getDisplayMetrics().heightPixels;
-        boolean dualEye = width >= 2400 && width > height * 3 / 2;
+        // The activity is always immersive, so the whole display counts, system bars included.
+        DisplayMetrics display = new DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(display);
+        int width = display.widthPixels;
+        int height = display.heightPixels;
+        int paneCount = width >= 2400 && width > height * 3 / 2 ? 2 : 1;
+        layOutPanel(width / paneCount, height);
+
+        FrameLayout root = new FrameLayout(this);
+        root.setKeepScreenOn(true);
         LinearLayout stereo = new LinearLayout(this);
-        stereo.setOrientation(LinearLayout.HORIZONTAL);
-        int paneCount = dualEye ? 2 : 1;
+        Bitmap sky = EnvironmentView.load(this, resourceId("hzos_environment", "raw"));
         for (int i = 0; i < paneCount; i++) {
-            FrameLayout pane = new FrameLayout(this);
-            pane.addView(buildHome(), new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-            stereo.addView(pane, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+            Pane pane = buildPane(sky);
             panes.add(pane);
+            stereo.addView(pane.frame, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         }
-        root.addView(stereo, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        Log.i(TAG, "home panes=" + paneCount + " display=" + width + "x" + height);
-        handler.post(clockTick);
+        root.addView(stereo);
+        keyboard = new PanelKeyboard(this);
+        root.addView(keyboard, new FrameLayout.LayoutParams(1, 1));
+        setContentView(root);
+        Log.i(TAG, "panes=" + paneCount + " display=" + width + "x" + height + " panel=" + panelBounds
+                + " dpi=" + densityDpi);
+
+        render();
+        handler.postDelayed(startLibrary, requestNightMode() ? 500L : 0L);
+        openRequestedRoute(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        closeApps();
+        if (ACTION_OPEN_ROUTE.equals(intent.getAction())) openRequestedRoute(intent);
+        else if (intent.hasCategory(Intent.CATEGORY_HOME)) openLibrary("");
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        started = true;
+        if (library == null && libraryError != null) {
+            libraryFailures = 0;
+            handler.removeCallbacks(startLibrary);
+            handler.post(startLibrary);
+        }
+        updateForeground();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        if (soundPool != null) soundPool.autoResume();
         setImmersiveMode();
-        handler.removeCallbacks(clockTick);
-        handler.post(clockTick);
     }
 
-    @Override protected void onPause() {
-        handler.removeCallbacks(clockTick);
-        if (soundPool != null) soundPool.autoPause();
-        super.onPause();
+    @Override protected void onStop() {
+        started = false;
+        keyboard.hide();
+        updateForeground();
+        super.onStop();
     }
 
     @Override protected void onDestroy() {
-        if (soundPool != null) {
-            soundPool.release();
-            soundPool = null;
-        }
-        loadedSounds.clear();
+        handler.removeCallbacksAndMessages(null);
+        if (overlay != null) overlay.close();
+        if (library != null) library.close();
+        sounds.release();
         super.onDestroy();
-    }
-
-    private void initializeSounds() {
-        focusSound = resourceId("hzos_ui_focus", "raw");
-        clickSound = resourceId("hzos_ui_click", "raw");
-        backSound = resourceId("hzos_ui_back", "raw");
-        panelOpenSound = resourceId("hzos_ui_panel_open", "raw");
-        if (focusSound == 0 && clickSound == 0 && backSound == 0 && panelOpenSound == 0) return;
-
-        AudioAttributes attributes = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build();
-        soundPool = new SoundPool.Builder().setMaxStreams(3).setAudioAttributes(attributes).build();
-        soundPool.setOnLoadCompleteListener(new SoundPool.OnLoadCompleteListener() {
-            @Override public void onLoadComplete(SoundPool pool, int sampleId, int status) {
-                if (status == 0) loadedSounds.add(sampleId);
-                else Log.w(TAG, "v71 UI sound failed to load: " + sampleId + " status=" + status);
-            }
-        });
-        focusSound = loadSound(focusSound);
-        clickSound = loadSound(clickSound);
-        backSound = loadSound(backSound);
-        panelOpenSound = loadSound(panelOpenSound);
-    }
-
-    private int loadSound(int resourceId) {
-        if (resourceId == 0 || soundPool == null) return 0;
-        try {
-            return soundPool.load(this, resourceId, 1);
-        } catch (RuntimeException error) {
-            Log.w(TAG, "v71 UI sound unavailable", error);
-            return 0;
-        }
-    }
-
-    private void playUiSound(int soundId) {
-        if (soundId == 0 || soundPool == null || !loadedSounds.contains(soundId)) return;
-        AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
-        if (audio == null || audio.getStreamVolume(AudioManager.STREAM_SYSTEM) <= 0
-                || audio.isStreamMute(AudioManager.STREAM_SYSTEM)) return;
-        try {
-            soundPool.play(soundId, 0.22f, 0.22f, 1, 0, 1.0f);
-        } catch (RuntimeException error) {
-            Log.w(TAG, "v71 UI sound playback failed", error);
-        }
-    }
-
-    private void playFocusSound() {
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastFocusSoundAt < 100L) return;
-        lastFocusSoundAt = now;
-        playUiSound(focusSound);
-    }
-
-    private int resourceId(String name, String type) {
-        return getResources().getIdentifier(name, type, getPackageName());
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
@@ -213,464 +195,501 @@ public final class ShellActivity extends Activity {
                         | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
     }
 
-    private View buildHome() {
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(28), dp(20), dp(28), dp(20));
-
-        LinearLayout top = new LinearLayout(this);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        int glyphId = resourceId("hzos_icon_quest_glyph", "drawable");
-        if (glyphId != 0) {
-            ImageView glyph = new ImageView(this);
-            glyph.setImageResource(glyphId);
-            glyph.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            LinearLayout.LayoutParams glyphLp = new LinearLayout.LayoutParams(dp(23), dp(23));
-            glyphLp.rightMargin = dp(8);
-            top.addView(glyph, glyphLp);
+    /**
+     * v71 panels take their dark or light theme from the system night mode. Android ignores this request
+     * unless the shell holds MODIFY_DAY_NIGHT_MODE; "cmd uimode night yes" is the manual way.
+     */
+    private boolean requestNightMode() {
+        int night = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        if (night == Configuration.UI_MODE_NIGHT_YES) return false;
+        Log.w(TAG, "system is in light mode, so v71 panels will be light; run: cmd uimode night yes");
+        if (checkSelfPermission("android.permission.MODIFY_DAY_NIGHT_MODE") != PackageManager.PERMISSION_GRANTED) {
+            return false;
         }
-        TextView brand = text("HZOS  /  HOME", 13, 0xFFE5E9F3, true);
-        brand.setLetterSpacing(0.12f);
-        top.addView(brand, new LinearLayout.LayoutParams(0, dp(42), 1f));
-        TextView clock = text("", 15, 0xFFF4F6FC, true);
-        clock.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-        top.addView(clock, new LinearLayout.LayoutParams(dp(190), dp(42)));
-        clockViews.add(clock);
-        TextView battery = text(readBatteryLabel(), 13, 0xFFB7C0D2, false);
-        battery.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-        LinearLayout.LayoutParams batteryLp = new LinearLayout.LayoutParams(dp(110), dp(42));
-        batteryLp.leftMargin = dp(10);
-        top.addView(battery, batteryLp);
-        batteryViews.add(battery);
-        Button quick = actionButton("Quick settings", "Open quick settings", new Runnable() {
-            @Override public void run() { showQuickPanel(); }
-        });
-        LinearLayout.LayoutParams quickLp = new LinearLayout.LayoutParams(dp(142), dp(42));
-        quickLp.leftMargin = dp(10);
-        top.addView(quick, quickLp);
-        page.addView(top);
-
-        TextView title = text(getString(R.string.home_title), 34, 0xFFF8F9FE, true);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(48));
-        titleLp.topMargin = dp(22);
-        page.addView(title, titleLp);
-        TextView subtitle = text(getString(R.string.home_subtitle), 15, 0xFFB7C0D2, false);
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(28));
-        page.addView(subtitle, subLp);
-
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(18), dp(14), dp(18), dp(16));
-        card.setBackgroundResource(R.drawable.panel_background);
-        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        cardLp.topMargin = dp(18);
-        cardLp.bottomMargin = dp(14);
-        page.addView(card, cardLp);
-        TextView heading = text("Apps", 17, 0xFFE9ECF6, true);
-        card.addView(heading, new LinearLayout.LayoutParams(-1, dp(28)));
-
-        ScrollView scroller = new ScrollView(this);
-        scroller.setFillViewport(true);
-        card.addView(scroller, new LinearLayout.LayoutParams(-1, 0, 1f));
-        LinearLayout grid = new LinearLayout(this);
-        grid.setOrientation(LinearLayout.VERTICAL);
-        grid.setPadding(0, dp(6), 0, 0);
-        scroller.addView(grid, new ScrollView.LayoutParams(
-                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
-        populateApps(grid);
-
-        LinearLayout dock = new LinearLayout(this);
-        dock.setGravity(Gravity.CENTER);
-        dock.setBackgroundResource(R.drawable.panel_background);
-        dock.setPadding(dp(10), dp(8), dp(10), dp(8));
-        addDockItem(dock, "2D panel", "Open a local WebView panel", new Runnable() {
-            @Override public void run() { showWebPanel(); }
-        });
-        addDockItem(dock, "Settings", "Open AOSP system settings", new Runnable() {
-            @Override public void run() { showSettingsPanel(); }
-        });
-        addDockItem(dock, "Quick controls", "Open quick settings", new Runnable() {
-            @Override public void run() { showQuickPanel(); }
-        });
-        page.addView(dock, new LinearLayout.LayoutParams(-1, dp(58)));
-        return page;
+        getSystemService(UiModeManager.class).setNightMode(UiModeManager.MODE_NIGHT_YES);
+        return true;
     }
 
-    private void populateApps(LinearLayout grid) {
-        List<ResolveInfo> apps = new ArrayList<>();
-        Intent query = new Intent(Intent.ACTION_MAIN);
-        query.addCategory(Intent.CATEGORY_LAUNCHER);
-        for (ResolveInfo info : getPackageManager().queryIntentActivities(query, PackageManager.MATCH_DEFAULT_ONLY)) {
-            if (info.activityInfo != null && !getPackageName().equals(info.activityInfo.packageName)) apps.add(info);
-        }
-        Collections.sort(apps, new Comparator<ResolveInfo>() {
-            @Override public int compare(ResolveInfo left, ResolveInfo right) {
-                String a = String.valueOf(left.loadLabel(getPackageManager()));
-                String b = String.valueOf(right.loadLabel(getPackageManager()));
-                return a.compareToIgnoreCase(b);
-            }
-        });
-        addSystemUxTile(apps);
-        Log.i(TAG, "launcher apps=" + apps.size());
+    // ---- Panels -------------------------------------------------------------------------------
 
-        final int columns = 4;
-        int count = Math.min(MAX_APP_TILES, apps.size());
-        LinearLayout row = null;
-        for (int i = 0; i < count; i++) {
-            if (i % columns == 0) {
-                row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                grid.addView(row, new LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT));
-            }
-            final ResolveInfo info = apps.get(i);
-            LinearLayout tile = new LinearLayout(this);
-            tile.setGravity(Gravity.CENTER);
-            tile.setOrientation(LinearLayout.VERTICAL);
-            tile.setPadding(dp(10), dp(8), dp(10), dp(8));
-            tile.setBackgroundResource(R.drawable.app_tile_background);
-            tile.setClickable(true);
-            tile.setFocusable(true);
-            CharSequence label = info.loadLabel(getPackageManager());
-            if (info.activityInfo != null && "com.oculus.systemux".equals(info.activityInfo.packageName)) {
-                label = "Device setup";
-            }
-            tile.setContentDescription("Launch " + label);
-            Drawable icon = loadTileIcon(info, label);
-            ImageView image = new ImageView(this);
-            image.setImageDrawable(icon);
-            image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-            tile.addView(image, new LinearLayout.LayoutParams(dp(44), dp(44)));
-            TextView name = text(String.valueOf(label), 13, 0xFFF4F6FC, true);
-            name.setSingleLine(true);
-            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            name.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(-1, dp(25));
-            nameLp.topMargin = dp(6);
-            tile.addView(name, nameLp);
-            tile.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View view) {
-                    playUiSound(clickSound);
-                    launch(info);
-                }
-            });
-            tile.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-                @Override public void onFocusChange(View view, boolean hasFocus) {
-                    if (hasFocus) playFocusSound();
-                }
-            });
-            tile.setOnHoverListener(new View.OnHoverListener() {
-                @Override public boolean onHover(View view, MotionEvent event) {
-                    if (event.getAction() == MotionEvent.ACTION_HOVER_ENTER) playFocusSound();
-                    return false;
-                }
-            });
+    private PanelSession current() { return overlay != null ? overlay : library; }
 
-            LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, dp(96), 1f);
-            cell.setMargins(dp(5), dp(5), dp(5), dp(5));
-            row.addView(tile, cell);
-        }
-        if (count == 0) {
-            TextView empty = text("No launcher apps are visible yet. Use Settings to configure the base image.",
-                    14, 0xFFB7C0D2, false);
-            empty.setPadding(dp(8), dp(14), dp(8), dp(14));
-            grid.addView(empty, new LinearLayout.LayoutParams(-1, dp(52)));
-        }
+    /** Starts the Library if it is not running; an open Settings panel stays in front. */
+    private void startLibrary(String uri) {
+        handler.removeCallbacks(startLibrary);
+        if (library != null) return;
+        libraryError = null;
+        libraryStartedAt = SystemClock.elapsedRealtime();
+        PanelSession session = new PanelSession(this, V71Panel.LIBRARY, densityDpi, uri, this);
+        library = session;
+        session.start();
+        updateForeground();
+        render();
     }
 
-    /** Surfaces the real v71 SystemUX device-pairing screen as a home tile when it is installed. */
-    private void addSystemUxTile(List<ResolveInfo> apps) {
-        ComponentName devicePairing = new ComponentName("com.oculus.systemux",
-                "com.oculus.panelapp.devicepairing.DevicePairingActivity");
+    private void openLibrary(String uri) {
+        closeOverlay();
+        if (library == null) {
+            startLibrary(uri);
+            return;
+        }
+        if (!uri.isEmpty()) library.send(PanelWire.deepLink(getPackageName(), uri));
+        updateForeground();
+        render();
+    }
+
+    private void openPanel(V71Panel panel, String uri) {
+        if (panel == V71Panel.LIBRARY) {
+            openLibrary(uri);
+            return;
+        }
+        if (overlay != null && overlay.panel == panel) {
+            if (!uri.isEmpty()) overlay.send(PanelWire.deepLink(getPackageName(), uri));
+            return;
+        }
+        closeOverlay();
+        PanelSession session = new PanelSession(this, panel, densityDpi, uri, this);
+        overlay = session;
+        session.start();
+        updateForeground();
+        render();
+    }
+
+    private void closeOverlay() {
+        keyboard.hide();
+        overlayError = null;
+        failedOverlay = null;
+        if (overlay == null) return;
+        overlay.close();
+        overlay = null;
+        sounds.play(sounds.hide);
+    }
+
+    private void updateForeground() {
+        if (library != null) library.setForeground(started && overlay == null);
+        if (overlay != null) overlay.setForeground(started);
+    }
+
+    @Override public void onPanelFrame(PanelSession session) {
+        if (session != current() || !session.isVisible()) return;
+        if (announced != session) {
+            announced = session;
+            sounds.play(sounds.show);
+            render();
+        }
+        for (Pane pane : panes) pane.panel.invalidate();
+    }
+
+    @Override public void onPanelEnded(PanelSession session, String reason) {
+        keyboard.hide();
+        if (session == overlay) {
+            failedOverlay = session.panel;
+            overlayError = reason;
+            overlay = null;
+        } else if (session == library) {
+            library = null;
+            libraryError = reason;
+            if (SystemClock.elapsedRealtime() - libraryStartedAt > STABLE_SESSION_MS) libraryFailures = 0;
+            if (libraryFailures < RETRY_DELAYS_MS.length && isInstalled(V71Panel.LIBRARY)) {
+                handler.postDelayed(startLibrary, RETRY_DELAYS_MS[libraryFailures++]);
+            }
+        }
+        updateForeground();
+        render();
+    }
+
+    private boolean isInstalled(V71Panel panel) {
         try {
-            ActivityInfo activityInfo = getPackageManager().getActivityInfo(devicePairing, 0);
-            if (activityInfo == null) return;
-            for (ResolveInfo existing : apps) {
-                if (existing.activityInfo != null
-                        && devicePairing.getPackageName().equals(existing.activityInfo.packageName)
-                        && devicePairing.getClassName().equals(existing.activityInfo.name)) return;
-            }
-            ResolveInfo info = new ResolveInfo();
-            info.activityInfo = activityInfo;
-            apps.add(info);
-        } catch (PackageManager.NameNotFoundException | RuntimeException error) {
-            Log.i(TAG, "v71 SystemUX device setup tile unavailable: " + error);
+            getPackageManager().getServiceInfo(panel.component, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException error) {
+            return false;
         }
     }
 
-    private Drawable loadTileIcon(ResolveInfo info, CharSequence label) {
-        String text = String.valueOf(label).toLowerCase(Locale.ROOT);
-        String packageName = info.activityInfo == null ? "" : info.activityInfo.packageName.toLowerCase(Locale.ROOT);
-        if (packageName.equals("com.oculus.systemux")) {
-            // The SystemUX launcher icon is a near-black square that vanishes on the dark tile;
-            // use the staged v71 Meta glyph instead.
-            int glyphId = resourceId("hzos_icon_quest_glyph", "drawable");
-            if (glyphId != 0) {
-                try {
-                    return getDrawable(glyphId);
-                } catch (RuntimeException error) {
-                    Log.w(TAG, "v71 Meta glyph unavailable", error);
-                }
-            }
+    @Override public void onPanelCommand(PanelSession session, String command) {
+        if (session != current()) return;
+        if (command.startsWith("audio ")) {
+            sounds.play(sounds.press);
+        } else if (command.startsWith("keyboard ")) {
+            keyboard.handle(session, command);
+        } else if (command.startsWith("launch ")) {
+            launch(command.substring("launch ".length()));
         }
-        String key = null;
-        if (text.contains("calendar") || packageName.contains("calendar")) key = "calendar";
-        else if (text.contains("clock") || packageName.contains("clock")) key = "clock";
-        else if (text.contains("message") || text.contains("sms") || packageName.contains("messag")) key = "messaging";
-        else if (text.contains("phone") || text.contains("dialer") || packageName.contains("dialer")) key = "phone";
-        else if (text.contains("settings") || packageName.contains("settings")) key = "settings";
-        if (key != null) {
-            int customId = resourceId("hzos_icon_" + key, "drawable");
-            if (customId != 0) {
-                try {
-                    Drawable icon = getDrawable(customId);
-                    if (icon != null) {
-                        // v71 framework permission glyphs are grayscale+alpha masks meant to be tinted
-                        // by the host UI; the Settings launcher icon is already full color.
-                        if (!"settings".equals(key)) {
-                            icon = icon.mutate();
-                            icon.setTint(0xFFDCE6FF);
-                        }
-                        return icon;
-                    }
-                } catch (RuntimeException error) {
-                    Log.w(TAG, "v71 tile icon unavailable: " + key, error);
-                }
-            }
-        }
-        return info.loadIcon(getPackageManager());
     }
 
-    private void launch(ResolveInfo info) {
-        if (info.activityInfo == null) return;
-        Intent intent = new Intent(Intent.ACTION_MAIN);
-        intent.addCategory(Intent.CATEGORY_LAUNCHER);
-        intent.setComponent(new ComponentName(info.activityInfo.packageName, info.activityInfo.name));
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    // ---- Navigation requested by panels -------------------------------------------------------
+
+    /** Java panels send a JSON object, native ones "COMPONENT _oc_launch_timestamp=N [URI]". */
+    private void launch(String request) {
+        String component;
+        String uri;
+        if (request.startsWith("{")) {
+            try {
+                JSONObject json = new JSONObject(request);
+                component = json.getString("componentName");
+                uri = json.optString("uri", "");
+            } catch (JSONException error) {
+                Log.w(TAG, "unreadable launch request: " + request, error);
+                return;
+            }
+        } else {
+            component = PanelWire.argument(request, 0);
+            uri = PanelWire.argument(request, 2);
+        }
+        if (component.startsWith(V71Panel.ROUTE_PREFIX)) openRoute(component, uri);
+        else openApp(component);
+    }
+
+    /** Only v71 routes are accepted from other apps, never arbitrary components. */
+    private void openRequestedRoute(Intent intent) {
+        if (!ACTION_OPEN_ROUTE.equals(intent.getAction())) return;
+        String route = intent.getStringExtra("route");
+        String uri = intent.getStringExtra("uri");
+        if (route != null && route.startsWith(V71Panel.ROUTE_PREFIX)) openRoute(route, uri == null ? "" : uri);
+    }
+
+    private void openRoute(String route, String uri) {
+        V71Panel panel = V71Panel.forRoute(route);
+        if (panel == V71Panel.SETTINGS) {
+            openPanel(panel, V71Panel.settingsUri(route, uri));
+        } else if (panel != null) {
+            openPanel(panel, uri);
+        } else if (route.equals("systemux://browser")) {
+            openCategory(Intent.CATEGORY_APP_BROWSER, route);
+        } else if (route.equals("systemux://file-manager")) {
+            openCategory(Intent.CATEGORY_APP_FILES, route);
+        } else if (route.equals("systemux://gallery")) {
+            openCategory(Intent.CATEGORY_APP_GALLERY, route);
+        } else {
+            showNotice(route + " is not available on HZOS yet.");
+        }
+    }
+
+    private void openCategory(String category, String route) {
+        if (!start(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, category))) {
+            showNotice("No app on this image can open " + route + ".");
+        }
+    }
+
+    /** Opens "package" or "package/class" as sent by the v71 Library. */
+    private void openApp(String target) {
+        ComponentName component = target.indexOf('/') > 0 ? ComponentName.unflattenFromString(target) : null;
+        V71Panel panel = component == null ? null : V71Panel.forComponent(component);
+        if (panel != null) {
+            openPanel(panel, "");
+            return;
+        }
+        Intent intent;
+        if (component != null) {
+            intent = new Intent(Intent.ACTION_MAIN).setComponent(component);
+        } else {
+            intent = getPackageManager().getLaunchIntentForPackage(target);
+            if (intent == null) {
+                intent = new Intent(Intent.ACTION_MAIN).addCategory("com.oculus.intent.category.VR")
+                        .setPackage(target);
+            }
+        }
+        if (!start(intent)) showNotice(target + " cannot be opened on this image.");
+    }
+
+    private boolean start(Intent intent) {
         try {
-            startActivity(intent);
-        } catch (ActivityNotFoundException | SecurityException error) {
-            Toast.makeText(this, "This app cannot be opened from the current system image.", Toast.LENGTH_SHORT).show();
+            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return true;
+        } catch (RuntimeException error) {
+            Log.w(TAG, "cannot start " + intent, error);
+            return false;
         }
     }
 
-    private interface PanelFactory { View create(); }
-
-    private void showQuickPanel() {
-        showPanel(new PanelFactory() {
-            @Override public View create() { return buildQuickPanel(); }
-        }, Gravity.TOP | Gravity.END, dp(410));
-    }
-
-    private View buildQuickPanel() {
-        LinearLayout content = panelContent("Quick settings", "System controls are provided by the AOSP settings service.");
-        addPanelAction(content, "Wi-Fi settings", Settings.ACTION_WIFI_SETTINGS);
-        addPanelAction(content, "Bluetooth settings", Settings.ACTION_BLUETOOTH_SETTINGS);
-        addPanelAction(content, "Display settings", Settings.ACTION_DISPLAY_SETTINGS);
-        addPanelAction(content, "All settings", Settings.ACTION_SETTINGS);
-        return content;
-    }
-
-    private void showSettingsPanel() {
-        showPanel(new PanelFactory() {
-            @Override public View create() { return buildSettingsPanel(); }
-        }, Gravity.CENTER, dp(490));
-    }
-
-    private View buildSettingsPanel() {
-        LinearLayout content = panelContent("HZOS settings", "This shell keeps device policy and authentication in Android system services.");
-        addPanelAction(content, "Network", Settings.ACTION_WIFI_SETTINGS);
-        addPanelAction(content, "Bluetooth", Settings.ACTION_BLUETOOTH_SETTINGS);
-        addPanelAction(content, "Display and accessibility", Settings.ACTION_DISPLAY_SETTINGS);
-        addPanelAction(content, "System settings", Settings.ACTION_SETTINGS);
-        return content;
-    }
-
-    private LinearLayout panelContent(String title, String hint) {
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(22), dp(18), dp(22), dp(20));
-        TextView titleView = text(title, 22, 0xFFF7F8FC, true);
-        content.addView(titleView, new LinearLayout.LayoutParams(-1, dp(38)));
-        TextView hintView = text(hint, 13, 0xFFB7C0D2, false);
-        hintView.setMaxLines(3);
-        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-1, -2);
-        hintLp.bottomMargin = dp(14);
-        content.addView(hintView, hintLp);
-        return content;
-    }
-
-    private void addPanelAction(LinearLayout content, String label, final String action) {
-        Button button = actionButton(label, label, new Runnable() {
-            @Override public void run() { dismissPanel(); openSettings(action); }
-        });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(46));
-        lp.topMargin = dp(6);
-        content.addView(button, lp);
-    }
-
-    private void openSettings(String action) {
+    /** v71's own Navigator bar; see docs/V71_NAVBAR.md. It needs Android freeform windows. */
+    private void openNavigatorBar() {
+        int left = Math.max(0, (paneWidth() - NAVIGATOR_BAR_WIDTH) / 2);
+        int top = panes.get(0).frame.getHeight() - 2 * NAVIGATOR_BAR_HEIGHT;
+        ActivityOptions options = ActivityOptions.makeBasic();
+        options.setLaunchBounds(new Rect(left, top, left + NAVIGATOR_BAR_WIDTH, top + NAVIGATOR_BAR_HEIGHT));
         try {
-            startActivity(new Intent(action));
-        } catch (ActivityNotFoundException | SecurityException error) {
-            Toast.makeText(this, "The requested settings screen is not available in this image.", Toast.LENGTH_SHORT).show();
+            startActivity(new Intent(Intent.ACTION_MAIN).setComponent(NAVIGATOR_BAR)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), options.toBundle());
+        } catch (RuntimeException error) {
+            showNotice("The v71 Navigator bar could not be opened.");
         }
     }
 
-    private void showWebPanel() {
-        showPanel(new PanelFactory() {
-            @Override public View create() { return buildWebPanel(); }
-        }, Gravity.CENTER, dp(620));
-    }
-
-    private View buildWebPanel() {
-        LinearLayout content = panelContent("2D panel preview", "Local WebView placeholder for future flat Android surfaces.");
-        WebView web = new WebView(this);
-        WebSettings settings = web.getSettings();
-        settings.setJavaScriptEnabled(false);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        web.setBackgroundColor(0xFF111827);
-        web.loadDataWithBaseURL(null,
-                "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
-                        + "<style>body{font:20px sans-serif;color:#eef;background:#111827;padding:24px}"
-                        + "small{color:#aab7ce}</style><h2>HZOS 2D surface</h2>"
-                        + "<p>This is a local placeholder. A future compositor bridge can present an Android app here.</p>"
-                        + "<small>No remote content or proprietary assets are loaded.</small>",
-                "text/html", "UTF-8", null);
-        LinearLayout.LayoutParams webLp = new LinearLayout.LayoutParams(-1, dp(235));
-        webLp.bottomMargin = dp(12);
-        content.addView(web, webLp);
-        Button close = actionButton("Close panel", "Close 2D panel", new Runnable() {
-            @Override public void run() { dismissPanel(); }
-        });
-        content.addView(close, new LinearLayout.LayoutParams(-1, dp(46)));
-        return content;
-    }
-
-    /** Shows one identical panel instance in each eye pane, or one on single-view displays. */
-    private void showPanel(PanelFactory factory, int gravity, int width) {
-        dismissPanel();
-        playUiSound(panelOpenSound);
-        for (FrameLayout pane : panes) {
-            final FrameLayout scrim = new FrameLayout(this);
-            scrim.setBackgroundColor(0xB9000000);
-            scrim.setClickable(true);
-            scrim.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View view) { dismissPanel(); }
-            });
-            View content = factory.create();
-            content.setBackgroundResource(R.drawable.panel_background);
-            content.setClickable(true);
-            content.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View view) { /* consume panel taps */ }
-            });
-            FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(width,
-                    FrameLayout.LayoutParams.WRAP_CONTENT, gravity);
-            panelLp.setMargins(dp(20), dp(18), dp(20), dp(18));
-            scrim.addView(content, panelLp);
-            pane.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
-            activePanels.add(scrim);
+    private boolean freeformEnabled() {
+        try {
+            return getPackageManager().hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)
+                    || Settings.Global.getInt(getContentResolver(), "enable_freeform_support", 0) == 1;
+        } catch (SecurityException error) {
+            return false;
         }
-    }
-
-    private void dismissPanel() {
-        if (activePanels.isEmpty()) return;
-        playUiSound(backSound);
-        for (View panel : activePanels) {
-            if (panel.getParent() instanceof FrameLayout) ((FrameLayout) panel.getParent()).removeView(panel);
-        }
-        activePanels.clear();
-    }
-
-    private void addDockItem(LinearLayout dock, String label, String description, final Runnable action) {
-        Button button = actionButton(label, description, action);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1f);
-        lp.setMargins(dp(5), 0, dp(5), 0);
-        dock.addView(button, lp);
-    }
-
-    private Button actionButton(String label, String description, final Runnable action) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(13));
-        button.setTextColor(0xFFF4F6FC);
-        button.setAllCaps(false);
-        button.setContentDescription(description);
-        button.setBackgroundResource(R.drawable.app_tile_background);
-        button.setMinHeight(0);
-        button.setMinimumHeight(0);
-        button.setPadding(dp(10), 0, dp(10), 0);
-        button.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                playUiSound(clickSound);
-                action.run();
-            }
-        });
-        return button;
-    }
-
-    private TextView text(String value, float size, int color, boolean bold) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(size));
-        view.setTextColor(color);
-        if (bold) view.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
-        return view;
-    }
-
-    private String readBatteryLabel() {
-        Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        if (battery == null) return "Battery";
-        int level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-        int scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
-        if (level < 0 || scale <= 0) return "Battery";
-        return Math.max(0, Math.min(100, level * 100 / scale)) + "% battery";
-    }
-
-    private int dp(float value) {
-        return Math.round(value * getResources().getDisplayMetrics().density * UI_SCALE);
-    }
-
-    private float sp(float value) {
-        return value * getResources().getDisplayMetrics().scaledDensity * UI_SCALE;
     }
 
     @Override public void onBackPressed() {
-        if (!activePanels.isEmpty()) dismissPanel();
-        else super.onBackPressed();
+        if (closeApps()) return;
+        if (failedOverlay != null || (overlay != null && overlay.panel == V71Panel.QUICK_SETTINGS)) {
+            openLibrary("");
+        } else if (current() != null) {
+            current().pressBack();
+        }
     }
 
-    /** Procedurally drawn environment; it contains no imported Horizon imagery. */
-    private final class EnvironmentBackground extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    // ---- Views --------------------------------------------------------------------------------
 
-        EnvironmentBackground() { super(ShellActivity.this); setLayerType(View.LAYER_TYPE_SOFTWARE, null); }
+    /** Sizes the panel so that one panel pixel is one display pixel. */
+    private void layOutPanel(int paneWidth, int paneHeight) {
+        float width = Math.min(paneWidth * PANEL_WIDTH_FRACTION,
+                paneHeight * 0.75f * V71Panel.WIDTH_DP / V71Panel.HEIGHT_DP);
+        densityDpi = (int) (width * 160f / V71Panel.WIDTH_DP);
+        int panelWidth = Math.round(V71Panel.WIDTH_DP * densityDpi / 160f);
+        int panelHeight = Math.round(V71Panel.HEIGHT_DP * densityDpi / 160f);
+        int left = (paneWidth - panelWidth) / 2;
+        int top = Math.round(paneHeight * 0.46f - panelHeight / 2f);
+        panelBounds = new Rect(left, top, left + panelWidth, top + panelHeight);
+    }
 
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float w = getWidth();
-            float h = getHeight();
-            paint.setShader(new android.graphics.LinearGradient(0, 0, 0, h,
-                    new int[]{0xFF151B33, 0xFF111726, 0xFF080B13}, null, Shader.TileMode.CLAMP));
-            canvas.drawRect(0, 0, w, h, paint);
-            paint.setShader(new RadialGradient(w * 0.72f, h * 0.12f, Math.max(w, h) * 0.68f,
-                    new int[]{0x665A4CA8, 0x0010182B}, null, Shader.TileMode.CLAMP));
-            canvas.drawRect(0, 0, w, h, paint);
-            paint.setShader(new RadialGradient(w * 0.18f, h * 0.82f, Math.max(w, h) * 0.55f,
-                    new int[]{0x33418A9B, 0x00081018}, null, Shader.TileMode.CLAMP));
-            canvas.drawRect(0, 0, w, h, paint);
-            paint.setShader(null);
-            paint.setColor(0x227F8BA8);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(1));
-            Path arc = new Path();
-            arc.moveTo(-w * 0.05f, h * 0.94f);
-            arc.cubicTo(w * 0.25f, h * 0.62f, w * 0.72f, h * 0.62f, w * 1.05f, h * 0.93f);
-            canvas.drawPath(arc, paint);
-            paint.setStyle(Paint.Style.FILL);
+    private int paneWidth() { return panelBounds.left + panelBounds.right; }
+
+    /** Panel dp, so HZOS's own controls match the size of the v71 ones. */
+    private int dp(float value) { return Math.round(value * densityDpi / 160f); }
+
+    private Pane buildPane(Bitmap sky) {
+        Pane pane = new Pane();
+        pane.frame = new FrameLayout(this);
+        pane.frame.addView(new EnvironmentView(this, sky));
+        pane.panel = new PanelView(this);
+        pane.frame.addView(pane.panel, inPanelBounds());
+        pane.card = buildCard(pane);
+        pane.frame.addView(pane.card, inPanelBounds());
+
+        FrameLayout.LayoutParams strip = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(56), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        strip.topMargin = panelBounds.bottom + dp(20);
+        pane.frame.addView(buildSwitcher(), strip);
+
+        pane.notice = text("", 14, TEXT);
+        pane.notice.setBackground(rounded(SURFACE, 20));
+        pane.notice.setPadding(dp(20), dp(12), dp(20), dp(12));
+        pane.notice.setVisibility(View.GONE);
+        FrameLayout.LayoutParams notice = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        notice.topMargin = Math.max(0, panelBounds.top - dp(64));
+        pane.frame.addView(pane.notice, notice);
+        return pane;
+    }
+
+    private FrameLayout.LayoutParams inPanelBounds() {
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(panelBounds.width(), panelBounds.height());
+        params.leftMargin = panelBounds.left;
+        params.topMargin = panelBounds.top;
+        return params;
+    }
+
+    private LinearLayout buildSwitcher() {
+        LinearLayout strip = new LinearLayout(this);
+        strip.setGravity(Gravity.CENTER_VERTICAL);
+        strip.setPadding(dp(8), dp(8), dp(8), dp(8));
+        strip.setBackground(rounded(SURFACE, 28));
+        strip.addView(button("Library", "oc_icon_apps_filled_24", () -> openLibrary("")));
+        strip.addView(button("Quick settings", null, () -> openPanel(V71Panel.QUICK_SETTINGS, "")));
+        strip.addView(button("Settings", "oc_icon_settings_filled_24", () -> openPanel(V71Panel.SETTINGS, "")));
+        if (isActivityInstalled(DEVICE_SETUP)) {
+            strip.addView(button("Device setup", "oc_icon_headset_filled_24",
+                    () -> start(new Intent(Intent.ACTION_MAIN).setComponent(DEVICE_SETUP))));
         }
+        if (freeformEnabled() && isActivityInstalled(NAVIGATOR_BAR)) {
+            strip.addView(button("Navigator bar", null, this::openNavigatorBar));
+        }
+        strip.addView(button("Android apps", null, this::toggleApps));
+        return strip;
+    }
+
+    private boolean isActivityInstalled(ComponentName component) {
+        try {
+            getPackageManager().getActivityInfo(component, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException error) {
+            return false;
+        }
+    }
+
+    private LinearLayout buildCard(Pane pane) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER);
+        card.setPadding(dp(96), dp(48), dp(96), dp(48));
+        card.setBackground(rounded(SURFACE, 32));
+        card.setClickable(true);
+        pane.cardTitle = text("", 24, TEXT);
+        pane.cardTitle.setGravity(Gravity.CENTER);
+        card.addView(pane.cardTitle);
+        pane.cardText = text("", 14, TEXT_SECONDARY);
+        pane.cardText.setGravity(Gravity.CENTER);
+        pane.cardText.setPadding(0, dp(12), 0, dp(20));
+        card.addView(pane.cardText);
+        pane.cardActions = new LinearLayout(this);
+        card.addView(pane.cardActions);
+        return card;
+    }
+
+    /** Shows the current panel, or a card that says what is starting or why it failed. */
+    private void render() {
+        PanelSession session = current();
+        boolean failed = failedOverlay != null;
+        boolean ready = !failed && session != null && session.isVisible();
+        String title;
+        String detail;
+        if (failed) {
+            title = failedOverlay.title + " is unavailable";
+            detail = overlayError;
+        } else if (session != null || libraryError == null) {
+            title = "Starting " + (session == null ? V71Panel.LIBRARY : session.panel).title;
+            detail = "";
+        } else {
+            title = "The v71 Library is unavailable";
+            detail = libraryError + guardianHint();
+        }
+        for (Pane pane : panes) {
+            pane.panel.setSession(ready ? session : null);
+            pane.card.setVisibility(ready ? View.GONE : View.VISIBLE);
+            pane.cardTitle.setText(title);
+            pane.cardText.setText(detail);
+            pane.cardActions.removeAllViews();
+            if (ready || detail.isEmpty()) continue;
+            V71Panel retry = failed ? failedOverlay : V71Panel.LIBRARY;
+            pane.cardActions.addView(button("Try again", null, () -> {
+                libraryFailures = 0;
+                openPanel(retry, "");
+            }));
+            pane.cardActions.addView(button("Android settings", null,
+                    () -> start(new Intent(Settings.ACTION_SETTINGS))));
+            pane.cardActions.addView(button("Android apps", null, this::toggleApps));
+        }
+    }
+
+    /** v71's Guardian client aborts its process when no Guardian service exists and this is not set. */
+    private static String guardianHint() {
+        try {
+            Object value = Class.forName("android.os.SystemProperties").getMethod("get", String.class)
+                    .invoke(null, "persist.oculus.guardian_disable");
+            return "1".equals(value) ? "" : "\nThis image has no Guardian service, so "
+                    + "persist.oculus.guardian_disable must be 1.";
+        } catch (ReflectiveOperationException error) {
+            return "";
+        }
+    }
+
+    private void showNotice(String message) {
+        handler.removeCallbacks(hideNotice);
+        for (Pane pane : panes) {
+            pane.notice.setText(message);
+            pane.notice.setVisibility(View.VISIBLE);
+        }
+        handler.postDelayed(hideNotice, NOTICE_MS);
+    }
+
+    /** Plain list of Android launcher apps, so the image stays usable when no v71 panel runs. */
+    private void toggleApps() {
+        if (closeApps()) return;
+        PackageManager packages = getPackageManager();
+        List<ResolveInfo> apps = packages.queryIntentActivities(
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
+        apps.removeIf(app -> getPackageName().equals(app.activityInfo.packageName));
+        apps.sort((left, right) -> left.loadLabel(packages).toString()
+                .compareToIgnoreCase(right.loadLabel(packages).toString()));
+        for (Pane pane : panes) {
+            LinearLayout list = new LinearLayout(this);
+            list.setOrientation(LinearLayout.VERTICAL);
+            list.setPadding(dp(24), dp(24), dp(24), dp(24));
+            for (ResolveInfo app : apps) {
+                ComponentName component = new ComponentName(app.activityInfo.packageName, app.activityInfo.name);
+                TextView row = button(app.loadLabel(packages).toString(), null, () -> {
+                    closeApps();
+                    start(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                            .setComponent(component));
+                });
+                setIcon(row, app.loadIcon(packages), 32);
+                list.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
+            }
+            ScrollView scroller = new ScrollView(this);
+            scroller.setBackground(rounded(0xFF1C1E20, 32));
+            scroller.setClipToOutline(true);
+            scroller.addView(list);
+            pane.apps = scroller;
+            pane.frame.addView(scroller, inPanelBounds());
+        }
+    }
+
+    private boolean closeApps() {
+        boolean open = false;
+        for (Pane pane : panes) {
+            if (pane.apps == null) continue;
+            pane.frame.removeView(pane.apps);
+            pane.apps = null;
+            open = true;
+        }
+        return open;
+    }
+
+    private TextView text(String value, float size, int color) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(TypedValue.COMPLEX_UNIT_PX, dp(size));
+        view.setTextColor(color);
+        return view;
+    }
+
+    private TextView button(String label, String v71Icon, Runnable action) {
+        TextView view = text(label, 14, TEXT);
+        view.setGravity(Gravity.CENTER_VERTICAL);
+        view.setPadding(dp(16), 0, dp(16), 0);
+        view.setMinHeight(dp(40));
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(PRESSED), rounded(0x14FFFFFF, 20),
+                rounded(0xFFFFFFFF, 20)));
+        view.setFocusable(true);
+        view.setOnClickListener(clicked -> {
+            sounds.play(sounds.press);
+            action.run();
+        });
+        Drawable icon = v71Icon == null ? null : v71Icon(v71Icon);
+        if (icon != null) {
+            icon.setTint(TEXT);
+            setIcon(view, icon, 20);
+        }
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(40));
+        params.setMargins(dp(4), 0, dp(4), 0);
+        view.setLayoutParams(params);
+        return view;
+    }
+
+    private void setIcon(TextView view, Drawable icon, int size) {
+        icon.setBounds(0, 0, dp(size), dp(size));
+        view.setCompoundDrawables(icon, null, null, null);
+        view.setCompoundDrawablePadding(dp(8));
+    }
+
+    /** Reads an icon from the installed v71 Library instead of copying it into HZOS Shell. */
+    private Drawable v71Icon(String name) {
+        String source = V71Panel.LIBRARY.component.getPackageName();
+        try {
+            Resources resources = getPackageManager().getResourcesForApplication(source);
+            int id = resources.getIdentifier(name, "drawable", source);
+            return id == 0 ? null : resources.getDrawable(id, null).mutate();
+        } catch (PackageManager.NameNotFoundException | RuntimeException error) {
+            return null;
+        }
+    }
+
+    private GradientDrawable rounded(int color, float radius) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(radius));
+        return shape;
+    }
+
+    private int resourceId(String name, String type) {
+        return getResources().getIdentifier(name, type, getPackageName());
     }
 }

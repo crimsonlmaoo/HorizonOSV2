@@ -1,8 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="shell_ink">#F4F6FC</color>
-    <color name="shell_muted">#B7C0D2</color>
-    <color name="shell_accent">#9B8CFF</color>
-    <color name="panel_fill">#E8171E2A</color>
-    <color name="panel_outline">#35FFFFFF</color>
+    <color name="shell_accent">#0A78BE</color>
 </resources>

@@ -26,7 +26,7 @@ component.
 
 | Component | Route | Port decision |
 |---|---|---|
-| `com.oculus.vrshell` | HZOS Shell reimplementation | Rebuild the home, app grid, dock, and panels as `org.hzos.shell`; do not port the stock APK. |
+| `com.oculus.vrshell` | HZOS Shell as panel host | `org.hzos.shell` takes VrShell's place as host and shows the real v71 Library, Settings and Quick settings panels; do not port the stock APK. |
 | `com.oculus.vrruntimeservice` | HorizonCompat | Keep runtime and compositor access behind the device compatibility layer. |
 | `com.oculus.systemdriver` | HorizonCompat | Keep hardware-facing services out of the app process. |
 | `com.oculus.vrguardianservice` | HorizonCompat | Keep boundary/safety state with the authentic device service. |
@@ -40,27 +40,18 @@ component.
 The machine-readable map includes the rationale and target profiles. Unknown UI packages are
 reported for manual review rather than silently assigned to a route.
 
-## HZOS Shell scaffold
+## HZOS Shell
 
-The clean-room Android app lives at [`ui/hzos-shell`](../ui/hzos-shell/README.md). It uses Java and
-Android framework APIs only, targets API 34, and has a minimum API level of 29. Its home activity
-is declared as `MAIN` / `HOME` and uses immersive sticky full-screen flags.
+HZOS Shell 0.3 ([`ui/hzos-shell`](../ui/hzos-shell/README.md)) shows the real v71 Library panel as home, with the real v71
+Settings and Quick settings panels. The earlier HZOS-drawn "Your space" grid, settings panels and WebView placeholder are
+gone. The app is plain Java on Android framework APIs, targets API 34 and has a minimum API level of 29.
 
-The first pass contains:
+HZOS Shell supplies what VrShell supplies on stock v71: a surface, the pointer and a control socket. The v71 apps draw
+themselves in their own processes. The protocol, the compatibility patches, the test steps and the current verification
+status are in [V71_SHELL_HOST.md](V71_SHELL_HOST.md). **Hosting has only been checked offline so far.**
 
-- A procedural, dark gradient environment with curved horizon artwork drawn by Canvas.
-- Translucent app cards and a dock, with launch intents discovered through Android's package
-  manager and the required launcher-query declaration.
-- A live clock and battery reading.
-- Quick and settings panels that route to ordinary AOSP Wi-Fi, Bluetooth, display, and general
-  Settings activities.
-- A local-only WebView panel placeholder for a future flat Android surface.
-- A local SDK-only build script at `ui/hzos-shell/build.py`; it creates a debug-signed APK in the
-  ignored `ui/hzos-shell/build/` directory.
-
-The app code and fallback artwork are HZOS-owned. The shell has no Meta API dependency and does
-not bundle stock APKs. Optional v71 artwork and sound resources are staged only from the ignored
-local extraction during the SDK build; see [Local v71 Shell assets](#local-v71-shell-assets).
+HZOS still draws the switcher strip, a recovery card and a plain list of Android apps. They keep the home screen usable
+when no v71 panel runs.
 
 ## Inventory and extraction workflow
 
@@ -108,18 +99,18 @@ provenance before adding any asset to a distributable build.
 4. **Visual refinement:** use inventory results to identify layouts and design behavior, then
    reproduce the needed assets or create HZOS-owned equivalents. Apply resource overlays only
    where resource names are stable and platform signing permits them.
-5. **XR surfaces:** replace the WebView demonstration panel with a compositor-backed Android 2D
-   surface only after a supported VR runtime and surface lifecycle API are available.
+5. **XR surfaces:** move the hosted panels to compositor layers only after a supported VR runtime
+   and surface lifecycle API are available.
 6. **Device validation:** after the user authorizes device testing, validate the system image,
    launcher registration, runtime surfaces, safety UI, controller focus, and process recovery.
 
 ## Risks and limits
 
-- **2D versus VR surfaces:** the app is a conventional Android activity with a WebView in its own
-  window. It does not create a stereo environment, floating compositor layer, passthrough window,
-  or 6DoF anchored surface. Those require integration with the VR runtime/compositor.
+- **2D versus VR surfaces:** the app is a conventional Android activity that draws each hosted panel
+  once per eye in its own window. It does not create a stereo environment, floating compositor layer,
+  passthrough window, or 6DoF anchored surface. Those require integration with the VR runtime/compositor.
 - **System permissions:** the app cannot toggle radios, change secure settings, hide system bars
-  over other apps, or use protected Meta services by itself. This scaffold opens AOSP Settings;
+  over other apps, or use protected Meta services by itself. Hosted v71 panels have the same limits;
   image-level replacements and overlays need the appropriate platform signing and permissions.
 - **Runtime availability:** immersive flags only affect Android's ordinary window. A real VR home
   needs the vendor runtime and the services identified by the HorizonCompat workstream.
@@ -134,46 +125,29 @@ provenance before adding any asset to a distributable build.
 
 ## Later device-test plan
 
-No device work is part of this base-code pass. After explicit authorization, the staged plan is:
+The panel-host test steps are in [V71_SHELL_HOST.md](V71_SHELL_HOST.md#test-on-the-headset). The wider plan is:
 
 1. Build and verify the APK and integrate it into a disposable AOSP/LineageOS test image.
 2. Confirm the HOME role and launcher discovery on an emulator or other approved AOSP target.
-3. On Quest 2, check immersive display behavior, touch/controller focus, app launch/return, battery
-   and clock updates, Settings hand-off, and WebView panel lifecycle.
+3. On Quest 2, check immersive display behavior, touch/controller focus, app launch/return, and the
+   lifecycle of the hosted v71 panels.
 4. With the supported VR runtime present, validate compositor-backed 2D surfaces, reprojection,
    orientation, Guardian transitions, tracking loss/recovery, thermal behavior, and app restart.
 5. Check lockscreen and account flows through platform-owned services, including authentic
    hardware-backed credential behavior; do not bypass those flows.
 
-No headset interaction or installation has been performed in this workstream.
+Earlier HZOS Shell versions ran on the headset. Version 0.3 has not been installed there yet.
 
 ## Local v71 Shell assets
 
-HZOS Shell v0.2 can package a small, explicit selection of original Quest 2 v71 UI resources.
-The build script reads records from
-`artifacts/v71-ui/51203760112800150/manifest.json` and copies their staged files from its sibling
-`files/` tree into the ignored `ui/hzos-shell/build/generated-res/` directory. Set
-`HZOS_V71_UI_ROOT` to another extracted UI build directory containing `manifest.json` and `files/`
-to select another local source. The APK build does not modify the extraction or any tracked
-resource directory.
+Almost all v71 artwork now comes from the hosted apps themselves. The build adds four files from the ignored local
+extraction `artifacts/v71-ui/51203760112800150/`, and refuses an extraction of any other build. `HZOS_V71_UI_ROOT` can
+point to another copy of the same build.
 
 | Shell use | v71 source |
 |---|---|
-| Calendar, Clock, Messaging, Phone tile icons | `system/framework/framework-res.apk` category drawables (`ic_perm_group_calendar`, `ic_perm_group_system_clock`, `ic_perm_group_messages`, `ic_perm_group_phone_calls`) |
-| Settings tile icon | `system_ext/priv-app/Settings/Settings.apk` launcher mipmap (`ic_launcher_settings`) |
-| Header glyph | `system_ext/priv-app/VrShell/VrShell.apk` asset (`assets/icons/meta_icon_foreground.png`) |
-| Focus / click / back / panel open | `product/media/audio/ui/Effect_Tick.ogg`, `KeypressStandard.ogg`, `KeypressDelete.ogg`, and `KeypressReturn.ogg` |
+| Backdrop | `system_ext/priv-app/ShellEnv/ShellEnv.apk` (`assets/skybox1.jpg`) |
+| Button press, panel shown, panel hidden | `system_ext/priv-app/VrShell/VrShell.apk` (`assets/audio/shell_ui_button_general.ogg`, `shell_ui_show.ogg`, `shell_ui_hide.ogg`) |
 
-The v71 framework permission glyphs are grayscale+alpha masks (max luminance 51/255) made to be
-tinted by the host UI, so the shell tints the four non-Settings tile icons (`0xFFDCE6FF`) before
-drawing them; untinted they render nearly black on the dark tiles. The Contacts tile keeps the
-installed app's icon because v71's `ic_contact_picture` is an opaque grayscale placeholder; it
-is not staged.
-
-Each selected PNG is staged as a `drawable-nodpi` resource and each OGG as a `raw` resource. A
-missing manifest or missing individual asset leaves the build usable: app tiles use Android's
-installed package icons, the optional header glyph is omitted, and absent sounds remain silent.
-UI feedback uses Android `SoundPool` with sonification audio attributes at low volume and checks
-the system stream mute state before playback. The build output contains these selected local
-resources but never the source APKs; generated staging files and the APK stay under the ignored
-`ui/hzos-shell/build/` directory.
+The strip's icons are read at run time from the installed v71 Library. Missing files leave a plain backdrop, no icons or
+silence. Staged files and the APK stay under the ignored `ui/hzos-shell/build/` directory.
