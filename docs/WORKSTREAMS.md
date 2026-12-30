@@ -483,3 +483,10 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   area). XR round: new parent VolumetricStub unblocks the runtime's volumetric-window lookups; runtime reaches compositor
   surfaces and then NPEs in UserContext because PreferencesService denies per-key permissions while hzxr_prefs.so breaks
   PrefStore upgrade; FlatXr static libc++ link fixed. Commit e8be4cf.
+
+- 2026-12-30 (device round 4) - Real Settings app task (GPT-6 Luna xhigh agent, ui/hzos-settings + docs/SETTINGS_APP.md):
+  built artifacts/hzos-settings/Settings-v71-resigned.apk (pinned v71 Settings.apk sha256 9225ddc4..., 2,430 untouched entries
+  verified, output sha256 58562f30...). v71 Settings shares package com.android.settings and android.uid.system with the GSI
+  Settings so it cannot be sideloaded alongside; runtime path keeps GSI AOSP Settings as Android fallback and the hosted
+  v71 SettingsPanelApp (systemux://settings, already working in HZOS Shell 0.4) as the main Settings UI. v71 APK is for
+  future image-level integration only. No device change needed.
