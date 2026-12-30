@@ -475,3 +475,11 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   (`Upgrading PrefStore to latest version failed: table preferences_bk has 7 columns but 8 values were supplied`);
   wiping /data/oculus/preferences/db/*.db + fresh .hzxr starts it cleanly (PreferencesService found).
   Next: stub binder for interoperable_volumetric_window, rerun hzxr.sh start + client (FlatXr OpenXR test card).
+
+- 2026-12-30 (device round 4) - Movable multi-app windows demo (GPT-6 Luna xhigh agent, ui/hzos-windows + docs/APP_WINDOWS.md)
+  device-verified: demo APK opens HZOS Calculator + Calendar as two Android freeform tasks side by side with freeform
+  captions (evidence/hzos-windows-freeform-two-apps.png); `am task resize <task> l t r b` moves/resizes a task
+  (Calendar moved to Rect(2000,500-3500,1500)). Touch caption drag not verified (first swipe hit the status-bar gesture
+  area). XR round: new parent VolumetricStub unblocks the runtime's volumetric-window lookups; runtime reaches compositor
+  surfaces and then NPEs in UserContext because PreferencesService denies per-key permissions while hzxr_prefs.so breaks
+  PrefStore upgrade; FlatXr static libc++ link fixed. Commit e8be4cf.
