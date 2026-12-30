@@ -1,0 +1,211 @@
+# HZOS Workstreams and Delegation Record
+
+Base-coding phase (P1), started 2026-12-30 from `H:\HZOSV2` (fork of `H:\LineageOSPort`).
+Parent/integrator: **DeepSeek V4.1 Flash** (this session). Subagents run in the same working
+copy with **disjoint path ownership**, read `src/fork.md` + `README.md` first, and are under a
+strict **no adb / no fastboot / no USB / no device testing** rule. Nothing is committed or
+pushed by children; the parent reviews and commits locally only.
+
+| Workstream | Agent / model | Owned paths | Status |
+|---|---|---|---|
+| Parent / integrator | DeepSeek V4.1 Flash (high) | `README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/WORKSTREAMS.md`, `hzos.py`, `Makefile`, `.gitignore`, `apps/**`, legacy docs | Running |
+| OTA sourcing & extraction | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `ota/**`, `docs/OTA.md` | Completed (verified by parent) |
+| HorizonCompat + identity/auth | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `horizon/**`, `identity/**`, `docs/SERVICES.md`, `docs/IDENTITY.md` | Completed (verified by parent) |
+| V70 UI port + HZOS Shell | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `ui/**`, `docs/UI_PORT.md` | Completed (verified by parent) |
+| Device tree + vendor + manifests | Claude Opus 5.6, effort **high** (`claudeAgent`) | `device/**`, `vendor/**`, `manifests/**`, `docs/ANDROID_BUILD.md` | Completed (retry; verified by parent) |
+| Kernel + boot chain | Claude Opus 5.6, effort **high** (`claudeAgent`) | `kernel/**`, `boot/**`, `docs/KERNEL_BOOT.md` | Running |
+| V71 UI + Quest sounds/icons extraction | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `ui/v71-port/**`, `docs/V71_UI_EXTRACTION.md`, `artifacts/v71-ui/**`, `artifacts/ota/**` | Started 2026-12-30 (user request) |
+| Tracking, controllers + hand tracking | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `tracking/**`, `docs/TRACKING.md` | Started 2026-12-30 (user request) |
+| Drivers + kernel module inventory | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `drivers/**`, `docs/DRIVERS.md` | Started 2026-12-30 (user request) |
+
+Delegation links:
+
+- [HZOS OTA sourcing + extraction pipeline](t3-thread://v2/a89e9096-f3e0-47ab-8adc-fe318da546ad/thread:delegated-task:command%3Amcp%3Ac51afbbd-f9cc-4c36-bc00-3723c6edc26d%3Adelegate-task%3Af5138444-7508-4300-9757-c7da08ea6d80)
+- [HZOS HorizonCompat services + identity/auth scaffold](t3-thread://v2/a89e9096-f3e0-47ab-8adc-fe318da546ad/thread:delegated-task:command%3Amcp%3Ac51afbbd-f9cc-4c36-bc00-3723c6edc26d%3Adelegate-task%3Adbdc6583-52bf-42d5-b5a1-4f4643c0705d)
+- [HZOS V70 UI port + HZOS Shell app scaffold](t3-thread://v2/a89e9096-f3e0-47ab-8adc-fe318da546ad/thread:delegated-task:command%3Amcp%3Ac51afbbd-f9cc-4c36-bc00-3723c6edc26d%3Adelegate-task%3A53f26349-762f-4bc8-a9dc-2516575b3208)
+- [HZOS Android device tree + vendor blobs + manifest](t3-thread://v2/a89e9096-f3e0-47ab-8adc-fe318da546ad/thread:delegated-task:command%3Amcp%3Ac51afbbd-f9cc-4c36-bc00-3723c6edc26d%3Adelegate-task%3A80f2812d-de6a-4dba-bbec-3b451e920cd7)
+- [HZOS kernel build + boot image/init scaffold](t3-thread://v2/a89e9096-f3e0-47ab-8adc-fe318da546ad/thread:delegated-task:command%3Amcp%3Ac51afbbd-f9cc-4c36-bc00-3723c6edc26d%3Adelegate-task%3Af17ad20e-a8b3-4f1a-abe6-9ed591830285)
+- [V71 UI + Quest sounds/icons extraction](t3-thread://v2/a89e9096-f3e0-47ab-8adc-fe318da546ad/thread:delegated-task:command%3Amcp%3A94b88750-0594-442e-a0be-8812035c4e92%3Adelegate-task%3A4d380685-80c0-4bca-b60c-838bff25d6b2)
+- [Tracking, controllers + hand tracking scaffold](t3-thread://v2/a89e9096-f3e0-47ab-8adc-fe318da546ad/thread:delegated-task:command%3Amcp%3A94b88750-0594-442e-a0be-8812035c4e92%3Adelegate-task%3Aa6fb0dc3-d50f-49f2-9dcd-2ba3f0e65686)
+- [Quest 2 drivers + kernel module inventory](t3-thread://v2/a89e9096-f3e0-47ab-8adc-fe318da546ad/thread:delegated-task:command%3Amcp%3A94b88750-0594-442e-a0be-8812035c4e92%3Adelegate-task%3Aec1b08b7-4e97-42ae-9536-5702d9fa99cc)
+
+## Workstream charters
+
+### 1. OTA sourcing & extraction (GPT-6 Luna xhigh) — `ota/`, `docs/OTA.md`
+
+- Curated catalog of Quest 2 OTAs (current stock build `52371960014100150` for apps/vendor and
+  current UI, v71 `51203760112800150` fallback, v69 `51093690179300150`). Meta skipped v70 for
+  Quest 2 (v70 shipped on Quest 3/3S; Quest 2 went v69 -> v71), so there is no Quest 2 v70 OTA
+  to hunt for; the default UI reference is v71 with current-build UI as alternate.
+- Safe stdlib downloader (HEAD preflight, SHA-256 verify, resumable, dry-run default, downloads
+  only into ignored `artifacts/ota/`).
+- Extractor wrapping `payload-dumper-go` (local copy at `H:\Quest2_Research\tools`) with clear
+  full/incremental handling; partition/root inventory script (build props, APKs, UI assets,
+  vendor blob candidates); synthetic tests only, no mega-downloads.
+
+### 2. HorizonCompat + identity/auth (GPT-6 Luna xhigh) — `horizon/`, `identity/`, docs
+
+- HorizonCompat native service skeletons: IDomainPowerGate client (transact 1 running / 2
+  standby on `oculus.internal.power.IDomainPowerGate/trackingserver`), health/service monitor,
+  binder service alias shim, parfait/telemetry stub, init rc + SELinux fragment templates.
+- Identity/attestation base using only authentic hardware paths: Keystore/KeyMint via QTI TEE,
+  Gatekeeper/Weaver, Keystore-wrapped token storage, Custom Tabs/WebView OAuth sign-in, honest
+  attestation constraints. No forging/spoofing/bypass.
+
+### 3. V70 UI port + HZOS Shell (GPT-6 Luna xhigh) — `ui/`, `docs/UI_PORT.md`
+
+- `ui/hzos-shell/`: real Android app skeleton (Java, SDK-only deps) for the VR home shell modeled
+  on V70 (dock, panels, quick settings, app grid, WebView 2D panel); offline debug APK build if
+  local SDK tools allow.
+- `ui/tools/ui_inventory.py`: offline OTA/APK UI inventory; `ui/port/` component map + UI asset
+  staging; `docs/UI_PORT.md` V70 findings and phased plan. No proprietary assets committed.
+
+### 4. Device tree + vendor + manifests (Claude Opus 5.6 high) — `device/`, `vendor/`, `manifests/`
+
+- Standard AOSP/LineageOS-style `device/meta/hollywood` product (board config, product makefile,
+  fstab/init/sepolicy placeholders, overlays) based on verified hollywood partition/layout facts.
+- `vendor/meta/hollywood` blob extraction from OTA artifacts (dry-run default, no adb by default,
+  proprietary output ignored) + vendor makefiles + blob manifest template.
+- `manifests/hzos.xml` + docs: repo init/sync instructions, AOSP build guide (Linux/WSL2),
+  kernel project pointing at `facebookincubator/oculus-linux-kernel` (`oculus-quest2-kernel-master`).
+
+### 5. Kernel + boot chain (Claude Opus 5.6 high) — `kernel/`, `boot/`
+
+- Kernel build scripting for Meta's public 4.19.325 source
+  (`https://github.com/facebookincubator/oculus-linux-kernel`, local clone
+  `H:\oculus-linux-kernel\oculus-linux-kernel`), grounded config fragment, toolchain discovery.
+- AVB/boot_id-safe boot image unpack/repack + DTBO handling, isolated from legacy scripts.
+- `boot/init/`: productionised, config-driven first-stage overlay shim derived from legacy
+  `claude-overlay-init.c`/`compat.c` (tracking/Wi-Fi/sensors modes parameterised; no unconditional
+  service disabling); docs/KERNEL_BOOT.md.
+
+### 6. Parent / integrator (DeepSeek V4.1 Flash) — root
+
+- Fork, common context, architecture/roadmap/workstream docs, legacy README preserved
+  (`docs/LEGACY_GSI_PORT.md`), `.gitignore` hardening, offline CLI (`hzos.py`) + `Makefile`.
+- `apps/collect_apps.py`: offline collector/stager for apps from the current-headset build
+  (manifest + local-only staging under ignored `artifacts/`; never commits APKs). Unit tests in
+  `apps/tests/`.
+- Integration review of all workstream deliverables, cross-check interfaces and paths, run
+  offline validation, fix cross-module issues, record findings, and make a local commit (never
+  push). No device access.
+
+## Device-test log (authorized by user 2026-12-30)
+
+Headset serial `1WMHHB66CG1417`; only the parent session ran adb/fastboot. No flashes were done;
+all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
+
+1. **Baseline recovery to clean stock.** Headset was in fastboot (slot `a`, unlocked). Temporary
+   `fastboot boot quest2-boot-bcbfix4.img` -> clean stock Meta `bc=1` in ~32 s, fingerprint
+   `oculus/hollywood/hollywood:14/UP1A.231005.007.A1/52371960014100150:...`, slot `_a`.
+2. **Known-good GSI boot + first HZOS artifact on hardware.** Kugel root on stock (attempt 1),
+   `gsi_tool enable -s` (installed -> enabled, `one_shot_boot` written), reboot bootloader,
+   `fastboot boot quest2android-diagnostic-v134.img` -> GSI `bc=1` in ~25 s
+   (`google/lineage_arm64_bvN/tdgsi_arm64_ab:14/...:userdebug/test-keys`).
+   Installed and launched HZOS Shell v0.1 (`org.hzos.shell/.ShellActivity`, cold start 267 ms,
+   PSS ~20.8 MB); evidence `evidence/hzos-shell-v134.png`, artifacts under
+   `artifacts/device-tests/`. Found display sleep + full-width single-pane issues from user
+   feedback.
+3. **De-Lineage runtime cleanup + HZOS Shell v0.2 (dual-eye, scaled, keep-awake) on GSI.**
+   - `ui/hzos-shell` updated: per-eye duplicate panes (2 panes on 3664x1920, each 1832x1920),
+     `UI_SCALE=0.90`, `FLAG_KEEP_SCREEN_ON` + `setKeepScreenOn`, working 4-column launcher tiles
+     (5 apps found), panels mirrored in both eye panes, `build.py` now preserves debug keystore.
+     Rebuilt APK; uninstalled v0.1 and installed v0.2 (old install failed update because rebuild
+     regenerated the debug key; fixed in `build.py`).
+   - Setup/provisioning: `device_provisioned=1`, `user_setup_complete=1`; HOME role/resolver ->
+     `org.hzos.shell/.ShellActivity`.
+   - Disabled 24 Lineage/SetupWizard/Trebuchet user-facing packages (`org.lineageos.setupwizard*`,
+     `org.lineageos.lineageparts*`, `org.lineageos.aperture*`, `audiofx`, `backgrounds`, `eleven`,
+     `etar`, `glimpse*`, `jelly`, `profiles`, `recorder`, overlay.customization/font RROs,
+     `com.android.launcher3`). Kept `lineageos.platform`, `org.lineageos.lineagesettings` (+ RRO)
+     enabled because this GSI's SystemUI/Launcher3 link LineageSettingsProvider; disabling it
+     crash-looped `com.android.systemui` (`wmshell.main` NPE) until re-enabled. Fully removing
+     Lineage framework dependencies requires the HZOS system image build, not runtime masking.
+   - Disabled `com.q2.gazedot` overlay for a clean UI (reversible with `pm enable`).
+   - Wake/stay-awake: `svc power stayon true`, `stay_on_while_plugged_in=7`,
+     `screen_off_timeout=2147483647`, plus Shell `FLAG_KEEP_SCREEN_ON`.
+   - Verified: HZOS Shell renders both eye panes; log `home panes=2 launcher apps=5`; no crash;
+     panel opens in both panes; tap "System settings" opens AOSP `SettingsHomepageActivity`, Back
+     returns to HZOS Shell. Evidence: `evidence/hzos-shell-v0.2-dualeye.png`,
+     `artifacts/device-tests/hzos-shell-v0.2-settings-panel.png`,
+     `artifacts/device-tests/hzos-shell-to-settings.png`.
+   - GSI v134 logger timeout is 1 hour; device auto-reboots to clean stock after that unless
+     booted again.
+4. **Status notes.** `actual_brightness` sysfs read stays 0 on this GSI even while awake and UI is
+   visible (screenshot/framebuffer fine); real problem was display sleep/timeout, now prevented
+   while HZOS Shell is foreground. `dumpsys display` still showed 3664x1845 app area while system
+   bars were present; Shell immersive hides bars. True v71 UI, sounds/icons, tracking/controllers/
+   hand tracking and driver/kernel work are delegated to the three new workstreams above.
+
+## Integration contract
+
+- **No overlapping writes.** If a child needs a change in another workstream's path, it documents
+  the request in its report; the parent applies/coordinates it.
+- **Local-only data** goes under ignored directories (`artifacts/`, `ota/downloads/`,
+  `ota/extracted/`, `ui/hzos-shell/build/`, `vendor/.../proprietary/`). No proprietary binaries,
+  APKs, OTAs, or `src/fork.md` in git.
+- **Adapters over assumptions.** Interface files (JSON configs, command-line flags, module
+  paths) are self-describing; scripts fail with clear messages when inputs/toolchains are absent
+  (this host lacks a Linux AOSP tree, Java/Kotlin project build, etc.).
+- **Offline verification.** Each workstream adds small synthetic tests where practical; parent
+  runs `python -u -X utf8 hzos.py validate`.
+
+## Integration log (updated as results arrive)
+
+- 2026-12-30 — Fork created at `H:\HZOSV2` (local clone of `H:\LineageOSPort`, `upstream` =
+  local port, `github` = original repo, `src/fork.md` copied locally and ignored). Five
+  workstreams launched with disjoint ownership. Parent docs + `.gitignore` first pass landed.
+- 2026-12-30 — User confirmed Meta's public kernel repo (Quest 2/3/3S, etc.); kernel/boot and
+  device-tree agents steered to use `facebookincubator/oculus-linux-kernel` + local clone.
+- 2026-12-30 — Verified v70 was skipped for Quest 2 (v69 -> v71; v70 only on Quest 3/3S); the
+  "Navigator/Theater" PTC article is Horizon OS 2.10 (2026). Parent docs, OTA and UI agents updated:
+  UI default v71 + current build `52371960014100150` (v2.10.0) as alternate.
+- 2026-12-30 — UI workstream completed: `ui/hzos-shell/` Java AOSP shell scaffold built offline to
+  `ui/hzos-shell/build/hzos-shell-debug.apk` (25,291 bytes, debug-signed/verified), UI inventory
+  scanner + asset staging + component map, `docs/UI_PORT.md`. Parent reran the 3 UI unit tests
+  (pass) and confirmed the APK exists; no device work.
+- 2026-12-30 — Device-tree Opus task hit a false-positive provider safeguard error on attempt 1;
+  retried once with a narrower, plain platform-engineering brief (same Opus 5.6 high model).
+- 2026-12-30 — OTA workstream completed: `ota/catalog.json` (4 entries; v70 marked unavailable
+  for hollywood), `fetch_ota.py`, `extract_ota.py`, `blob_inventory.py`, `ota/tests/` (parent
+  reran 12 tests, pass), `ota/README.md`, `docs/OTA.md`. Catalog HEAD/Range sizes: current stock
+  1,101,526,960 B; v71 1,078,863,990 B; v69 1,070,107,878 B. No OTA downloaded; real extraction
+  with payload-dumper-go still unverified. Parent fixed `hzos.py catalog` formatting for null
+  fields/list notes after testing against the real catalog.
+- 2026-12-30 — Device-tree workstream completed on retry (attempt 1 failed with a provider
+  safeguard error; retry used the same Opus 5.6 high model with a narrower brief). Delivered
+  `device/meta/hollywood` (products `hzos_hollywood_dsu`, `hzos_hollywood`, `lineage_hollywood`),
+  `vendor/meta/hollywood` (blob list, makefiles, ext4-aware `extract-files.py` with tests),
+  `manifests/` (`hzos.xml`, `make-splits.sh`, README) and `docs/ANDROID_BUILD.md`; 12 extractor
+  tests pass; overlays compile with `aapt2`; products dry-evaluated with AOSP stubbed.
+- 2026-12-30 — **SoC correction:** Quest 2 `hollywood` is **SM8250 `kona` (Snapdragon XR2)**, not
+  SM8150 (the local fork.md brief was wrong; Meta's `oculus_kona_defconfig` + `qcom,kona` DTBs
+  confirm). Parent corrected README, ARCHITECTURE, ROADMAP, LEGACY_GSI_PORT, `ota/catalog.json`
+  (`SM8250`/`kona`/XR2) and steered kernel/boot agent. Device tree pins kernel commit
+  `dba8278b20c9b22d8e90db5ce03825fb6238e4d2` (build `5237196.1410.150` = stock build
+  `52371960014100150`).
+- 2026-12-30 — Parent integration: added `ui/hzos-shell/Android.bp` (`HzosShell` android_app as
+  proposed in the device README, wired into `hzos.mk`), documented in the UI README; sent kernel
+  layout contract (`Image`, `dtbs/*.dtb`, optional `dtbo.img`) and "native AOSP images use normal
+  `.apex`, flattened-APEX helper legacy-only" to the kernel/boot agent. `hzos.xml` local remote
+  `file:///mnt/h/` + project `HZOSV2` resolves to `/mnt/h/HZOSV2` (WSL); `make-splits.sh` needs
+  committed directories, so it runs after the local commit.
+- 2026-12-30 — HorizonCompat/identity workstream completed: `horizon/` (power-gate Binder client,
+  health monitor, direct-handle alias daemon with empty default map, fail-closed Parfait stub,
+  init/config, Soong modules `horizon-power-gate`, `horizoncompat-aliasd`,
+  `horizoncompat-healthd` matching `device/.../hzos.mk`), `identity/` (AndroidKeyStore AES-GCM
+  `TokenVault`, `KeyAttestation`, `AuthFlow`/`BrowserOAuthPkceFlow`, templates, `Android.bp`
+  `hzos-identity-auth`), `docs/SERVICES.md`, `docs/IDENTITY.md`, READMEs. Agent compiled the 4
+  Java sources with `javac -Xlint:all` against Android 35 API and parsed the VINTF template;
+  C++ not compiled here (no platform libbinder headers/Soong tree). Observed stock vendor has
+  QTI HIDL Keymaster 4.1 + Gatekeeper 1.0 (no Weaver seen); keystore2 compatibility path with
+  HIDL Keymaster remains to be proven on-device. Parent confirmed module names/file_contexts/rc
+  paths align with the device tree; no Forge/attestation bypass included.
+- 2026-12-30 (later) — User authorized headset work and asked for the actual v71 UI with Meta's
+  newer features, original Quest sounds and icons; also tracking with controllers, hand tracking,
+  drivers (kernel remains with Claude). Parent ran device tests (see Device-test log), updated
+  HZOS Shell v0.2 (dual-eye/scaled/keep-awake/working app grid, keep-keystore build fix),
+  de-Lineaged the running GSI as far as runtime masking allows, and launched three GPT-6 Luna
+  xhigh workstreams: V71 UI/assets extraction, tracking/controllers/hand tracking, and
+  drivers/kernel-module inventory. They are running; kernel/boot Opus workstream is also still
+  running.
