@@ -60,7 +60,7 @@ to rerun against an existing manifest.
 
 ## Extracted v71 inventory
 
-The complete machine-readable inventory is
+The staged-file machine-readable inventory is
 `artifacts/v71-ui/51203760112800150/manifest.json`. It is the exact source of truth for paths,
 package names, sizes, hashes, APK permissions/activities, overlay targets, and the full file list.
 Run `list_ui_assets.py --packages`, `--category audio`, `--category icon_drawable`, or
@@ -118,12 +118,113 @@ for resources that are compiled or stored in proprietary formats.
 Quest 2 v71 is Android 12 (`SQ3A.220605.009.A1`); the recorded current-stock build
 `52371960014100150` is Horizon OS 2.10.0 on Android 14. The current-stock OTA is downloaded at
 `artifacts/ota/q2_52371960014100150.zip` (1,101,526,960 bytes) and verified against catalog SHA-256
-`72b068e3c24651047b19eb92d6287632ded74813655accddab7e3e519b17b6d3`, but its partition images
-and UI manifest have not been extracted. No v2.10 feature comparison is claimed. When time
-permits, extract the same five partitions and compare package sets, paths, and SHA-256 values
-with `compare_ui_manifests.py`. Do not infer a user-facing feature from a package name alone:
-verify package resources and behavior. The v71 inventory is the historical UI reference; the
-v2.10 inventory is the stronger source for current vendor/service compatibility.
+`72b068e3c24651047b19eb92d6287632ded74813655accddab7e3e519b17b6d3`. Extracted images are in
+`artifacts/ota/extracted/q2_52371960014100150/`:
+
+| Image | Bytes |
+| --- | ---: |
+| `odm.img` | 161,124,352 |
+| `product.img` | 213,037,056 |
+| `system.img` | 954,720,256 |
+| `system_ext.img` | 1,269,854,208 |
+| `vendor.img` | 300,982,272 |
+
+Reproduce the current stock stage and compare with:
+
+```powershell
+python -u -X utf8 ota\extract_ota.py H:\HZOSV2\artifacts\ota\q2_52371960014100150.zip `
+  --partitions system system_ext product vendor odm
+python -u -X utf8 ui\v71-port\extract_v71_ui.py `
+  H:\HZOSV2\artifacts\ota\extracted\q2_52371960014100150 `
+  --build 52371960014100150 --priority-only
+python -u -X utf8 ui\v71-port\compare_ui_manifests.py `
+  H:\HZOSV2\artifacts\v71-ui\51203760112800150\manifest.json `
+  H:\HZOSV2\artifacts\v71-ui\52371960014100150\manifest.json
+python -u -X utf8 ui\v71-port\inspect_apk_dependencies.py `
+  H:\HZOSV2\artifacts\v71-ui\51203760112800150\manifest.json `
+  H:\HZOSV2\artifacts\v71-ui\52371960014100150\manifest.json
+python -u -X utf8 ui\v71-port\compare_framework_jars.py `
+  H:\HZOSV2\artifacts\v71-ui\51203760112800150\manifest.json `
+  H:\HZOSV2\artifacts\v71-ui\52371960014100150\manifest.json
+```
+
+The payload is full (`incremental=false`). `payload-dumper-go` wrote all five images at the sizes
+above, then remained alive with idle worker threads and no changing image timestamps. Its child
+was stopped after the files stabilized (the wrapper then reported child status `4294967295`);
+the independent ext4 `Source` reader indexed every partition and staged the UI successfully. If
+a rerun hangs at the dumper progress display, check the five image sizes and use the staging pass
+as an additional ext4 read validation.
+
+### v2.10 inventory and changes
+
+The priority manifest is `artifacts/v71-ui/52371960014100150/manifest.json`: 108 candidates,
+83 selected APK packages, and 10,658 staged files totaling 1,089,045,051 bytes (79 APKs, 4
+overlays, 572 APK-contained native libraries, 212 partition native libraries, 51 standalone
+audio files, 96 APK-contained audio files, 219 fonts, 9,420 icon/drawable resources, and 5
+environment/model assets). The complete path/hash inventory remains the source of truth.
+
+The comparator reports 21 added packages, 9 removed packages, and 61 changed package/path/hash
+sets. High-value new packages include `horizon.platform.providers` and
+`horizon.platform.service` in `product/priv-app`, `horizonos.rdk` in `system_ext/app`, and
+`horizonos.openxr.runtimebroker` in `product/app`. It also stages first-time NUX, Guardian setup,
+Horizon media player, gallery, device pairing, remote desktop, TV, LinkTabula viewer, and
+SystemIntelligence packages. New overlays include `com.meta.rlds.theme.rlds1_2` and
+`com.oculus.settings.rro`. The `GuardianResourcesHollywood.apk` package moved from `system/app`
+to `system_ext/app`. The v2.10 priority scan no longer finds the v71 standalone
+`com.oculus.systemdriver` or `com.oculus.shellenv` APKs; the presence of an OpenXR broker and RDK
+does not prove they replace the old driver/runtime behavior.
+
+Representative new package paths (all APKs and exact hashes are in the manifest):
+
+| Package | Source path |
+| --- | --- |
+| `horizon.platform.providers` | `product/priv-app/HorizonPlatformProviders/HorizonPlatformProviders.apk` |
+| `horizon.platform.service` | `product/priv-app/HorizonPlatformService/HorizonPlatformService.apk` |
+| `horizonos.openxr.runtimebroker` | `product/app/OpenXrRuntimeBroker/OpenXrRuntimeBroker.apk` |
+| `horizonos.rdk` | `system_ext/app/horizonos.rdk/horizonos.rdk.apk` |
+| `com.oculus.firsttimenux` | `system_ext/priv-app/FirstTimeNuxHollywood/FirstTimeNuxHollywood.apk` |
+| `com.oculus.guardiansetup` | `system_ext/priv-app/GuardianSetup/GuardianSetup.apk` |
+| `com.oculus.horizonmediaplayer` | `system_ext/priv-app/HorizonMediaPlayer/HorizonMediaPlayer.apk` |
+| `com.oculus.hzosgallery` | `system_ext/priv-app/HzOSGallery/HzOSGallery.apk` |
+| `com.oculus.panelapp.devicepairing` | `product/priv-app/DevicePairing/DevicePairing.apk` |
+| `com.oculus.remotedesktop` | `system_ext/priv-app/RemoteDesktop/RemoteDesktop.apk` |
+| `com.meta.linktabula.viewer` | `system_ext/priv-app/LinkTabulaViewer/LinkTabulaViewer.apk` |
+| `com.oculus.systemintelligence` | `system_ext/priv-app/SystemIntelligence/SystemIntelligence.apk` |
+
+Asset deltas are path-based. The 51 standalone alarms, notifications, ringtones, and UI sounds
+are unchanged. APK-contained audio has 67 added and 67 removed paths plus three changed files;
+most Guardian resource path churn is explained by the APK moving partitions, while the VR
+lockscreen's `passcode_correct.ogg`, `passcode_incorrect.ogg`, and `passcode_timeout.ogg` changed.
+Icons/drawables have 5,207 added, 1,731 removed, and 2,010 changed paths, including the larger
+Android 14 framework resource set and icons in the new RDK package. Fonts have 11 added, 7
+removed, and 28 changed paths: the old `OptimisticDisplay`/`OptimisticText` set is replaced by
+`Optimistic_A_*` files. RDK drawable resources are mapped under
+`files/_apk_members/system_ext/app/horizonos.rdk/horizonos.rdk.apk.members/res/drawable/` (for
+example, `ocicon_10_plus_filled.xml`). The two 1,481,841-byte passive-tracking `model_hta.bin` files moved from
+`system/etc/passivetracking/` to `odm/etc/passivetracking/` with identical SHA-256. Thirteen old
+environment-asset paths disappeared, mostly APK-contained `.bin` resources; inspect the owning
+APK resources before treating those path removals as feature removals.
+
+The binary-AXML audit decoded every selected APK manifest. Among 62 packages common to both
+builds, 53 changed declared permissions, 21 changed `<uses-library>`, and 8 changed
+`<uses-native-library>` declarations. The current `com.oculus.vrshell` APK is 79,728,198 bytes
+and remains min/target SDK 29/29. Its manifest adds 84 and drops 17 permissions, including
+HorizonOS-specific space, world-manager, face/eye, and UI-mode access.
+It now optionally uses `androidx.window.extensions`, `androidx.window.sidecar`,
+`com.android.extensions.appfunctions`, and `horizonos.rdk`, and requires the native
+`libripcclient.oculus.so` (staged under `odm/lib`, `odm/lib64`, and `system_ext/lib`). This makes the
+current shell's platform-service and permission dependencies materially different from v71.
+
+The framework JAR scan found 39 candidates in v71 and 44 in v2.10: 7 added, 2 removed, and 37
+changed. New JARs include `horizonos-appfunctions.jar`, `horizonos-services.jar`,
+`hzos-framework.jar`, and `meta-supplement-staging.jar`; `vros-framework.jar` was removed. The
+large shared changes include `system/framework/framework.jar` (31.8 MB to 37.1 MB),
+`services.jar` (16.9 MB to 25.5 MB), and `oculus-system-services.jar` (8.2 MB to 18.5 MB).
+`com.oculus.os.platform.jar` and `ocui.jar` also changed. This points to platform/classpath and
+Binder-service integration work for HorizonCompat, not a v71 APK-only port. HZOS's current
+HorizonCompat scaffold does not supply the RDK, platform provider/service packages, or these
+framework JARs. Keep v71 UI behavior as the reference; use Android 14-matched framework/service
+interfaces and audit signature permissions before trying the current APK set on the GSI.
 
 ## Running stock APKs on the Android 14 GSI
 
@@ -218,4 +319,5 @@ python -u -X utf8 ui\v71-port\test_extract_v71_ui.py
 Open engineering work after inventory is to review every app's exact signature permissions and
 native load behavior, resolve framework/service APIs, identify complete runtime/compositor
 prerequisites, validate overlay resource compatibility, and decide which behavior can be
-reimplemented clean-room in the shell. No headset validation has been performed.
+reimplemented clean-room in the shell. The extraction did no device I/O; the parent smoke test
+recorded above is the only GSI app validation summarized here.

@@ -20,7 +20,7 @@ pushed by children; the parent reviews, commits locally and pushes to the privat
 | Drivers + kernel module inventory | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `drivers/**`, `docs/DRIVERS.md` | Completed (verified offline) |
 | GSI image surgery + v71 runtime injection (follow-up) | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `image/**`, `docs/IMAGE_SURGERY.md`, `artifacts/gsi/**` | Running |
 | Kernel compile in WSL (follow-up) | Claude Opus 5.6, effort **high** (`claudeAgent`, continued thread) | `kernel/**`, `boot/**`, `docs/KERNEL_BOOT.md` | Running |
-| Current-stock v2.10 extraction + comparison (follow-up) | GPT-6 Luna, reasoningEffort **xhigh** (`codex`, continued thread) | `ui/v71-port/**`, `docs/V71_UI_EXTRACTION.md` | Running |
+| Current-stock v2.10 extraction + comparison (follow-up) | GPT-6 Luna, reasoningEffort **xhigh** (`codex`, continued thread) | `ui/v71-port/**`, `docs/V71_UI_EXTRACTION.md` | Completed (verified by parent) |
 
 Delegation links:
 
@@ -208,6 +208,30 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   `fastboot boot` of a modified GSI; no device run yet.
   WSL probe: Ubuntu 26.04 WSL2, 952 GB free on `/`, `/home/user` exists, `debugfs`/`e2fsck`/
   `mke2fs`/python3 installed; `sudo` needs password but `wsl -u root -e bash -lc '...'` is root.
+
+- 2026-12-30 — **Current-stock v2.10 extraction/comparison completed** (continued V71 thread):
+  verified OTA `artifacts/ota/q2_52371960014100150.zip` extracted to five images under
+  `artifacts/ota/extracted/q2_52371960014100150/`; priority manifest at
+  `artifacts/v71-ui/52371960014100150/manifest.json` (6,696,093 bytes; 10,658 files /
+  1,089,045,051 bytes; 108 APK candidates, 83 staged: 21 added, 9 removed, 61 changed vs v71).
+  New v2.10 components include Horizon platform providers/service, HorizonOS RDK + OpenXR
+  runtime broker, first-time setup, Guardian setup, Horizon Media Player, Gallery, device
+  pairing, Remote Desktop, LinkTabula viewer, SystemIntelligence, RLDS 1.2 theme + Settings RRO;
+  v71 `systemdriver`/`shellenv` APKs are absent from the v2.10 scan. 51 standalone sounds
+  unchanged; 67 APK-contained audio paths added + 67 removed (Guardian moved partitions; 3 VR
+  lockscreen passcode sounds changed). Icons: 5,207 added, 1,731 removed, 2,010 changed. Fonts:
+  11 added, 7 removed, 28 changed (`Optimistic_A_*` replaces `OptimisticDisplay/Text`). Passive
+  tracking models moved `system` -> `odm` with identical hashes. AXML audit: of 62 shared
+  packages, 53 permission changes, 21 `<uses-library>` changes, 8 `<uses-native-library>` changes;
+  v2.10 VrShell still SDK 29/29, adds 84 / drops 17 permissions, optionally uses
+  `horizonos.rdk`, requires `libripcclient.oculus.so`. Framework JAR scan: 39 (v71) vs 44 (v2.10)
+  candidates, 7 added (incl. `horizonos-services.jar`, `hzos-framework.jar`), 2 removed
+  (`vros-framework.jar`), 37 changed (`framework.jar`, `services.jar`,
+  `oculus-system-services.jar`, `com.oculus.os.platform.jar`, `ocui.jar`). Added
+  `ui/v71-port/inspect_apk_dependencies.py` and `compare_framework_jars.py`; docs updated.
+  payload-dumper-go child had to be killed after writing files (idle workers), ext4 reader
+  staged fine; no headset I/O. This reinforces that VrShell needs platform classes/service
+  plumbing in a real HZOS image, not only a side-loaded APK.
 
 ## Integration contract
 
