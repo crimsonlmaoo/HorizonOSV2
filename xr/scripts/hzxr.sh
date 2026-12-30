@@ -90,6 +90,27 @@ install)
         copy "$HERE/system_ext/$file" "$SYSEXT/$file" $mode
     done <"$HERE/files.txt"
     for file in "$HERE"/system_etc/*; do copy "$file" "/system/etc/$(basename "$file")" 0644; done
+    # The stock linker is patched to read system_ext's public.libraries-{meta,oculus}.txt; the GSI's bionic
+    # only reads the standard /system/etc/public.libraries.txt. Without this block a data app (FlatXr ->
+    # libopenxr_forwardloader.so -> OsSdkLoader) cannot dlopen libossdk.oculus.so / libripcmanager.oculus.so
+    # by name even though they sit in /system/system_ext/lib64 (which is on the default search path).
+    # "nopreload" is required: zygote (both the 32-bit and 64-bit instances) preloads every public library
+    # unless told otherwise, and these exist only as 64-bit files; without it zygote crash-loops with
+    # "Error preloading public library libhzos.meta.so ... not found" (device-tested 2026-12-30).
+    # Zygote reads the list once, so a *reboot* is needed for a newly added block to take effect.
+    if [ -f /system/etc/public.libraries.txt ] && ls "$HERE"/system_ext/etc/public.libraries-*.txt >/dev/null 2>&1; then
+        grep -v '^# HZOS XR public libraries$' /system/etc/public.libraries.txt \
+            | grep -v '^# end HZOS XR public libraries$' > "$HERE/public.libraries.tmp"
+        {
+            cat "$HERE/public.libraries.tmp"
+            echo '# HZOS XR public libraries'
+            cat "$HERE"/system_ext/etc/public.libraries-*.txt | tr -d '\r' \
+                | sed 's/[[:space:]]*$//' | grep -v '^#' | grep -v '^$' | sed 's/$/ nopreload/'
+            echo '# end HZOS XR public libraries'
+        } > /system/etc/public.libraries.txt
+        restorecon /system/etc/public.libraries.txt 2>/dev/null
+        echo "public.libraries.txt updated (takes effect after reboot)"
+    fi
     sync
     echo "installed $(wc -l <"$LIST") files; now run '$0 restart' so zygote reads public.libraries-*.txt"
     ;;
@@ -143,10 +164,27 @@ start)
     # The v2.10 preferences daemon checks PermissionCache::checkCallingPermission; preload our
     # shim so it recognises the named runtime process (com.oculus.vrruntimeservice) as
     # com.oculus.systemdriver instead of denying READ_SETTINGS.
-    # NOTE: do NOT preload hzxr_prefs.so here: device-tested 2026-12-30, with it the daemon exits at
-    # start with "Upgrading PrefStore to latest version failed." (the fresh v2.10 DB cannot be
-    # created); with log.so only PreferencesService starts cleanly.
-    spawn settingsserver env LD_PRELOAD=$SYSEXT/lib64/log.so $SYSEXT/bin/hzxr_settingsserver; wait_service PreferencesService
+    # hzxr_prefs.so answers the per-key permission lookup with Read&Write (2) so the runtime's
+    # PreferencesManager can register. (It must return one row and take two parameters; see prefs.cpp.)
+    # The GSI package manager never registers app schemas, so the runtime's keys are missing from the
+    # preferences table: seed them from the runtime APK's own schema resources before the daemon opens it.
+    if ! running settingsserver && [ -f "$HERE/tools/seed_runtime_prefs.sql" ] \
+        && [ -f /data/oculus/preferences/db/system.db ]; then
+        # The app data dir's owner is the runtime uid; dumpsys package output varies between builds.
+        uid=$(stat -c %u /data/user/0/$RUNTIME 2>/dev/null)
+        [ -n "$uid" ] || uid=$(dumpsys package $RUNTIME 2>/dev/null | sed -n 's/.*userId=\([0-9][0-9]*\).*/\1/p' | head -1)
+        if [ -n "$uid" ]; then
+            sed "s/__RUNTIME_UID__/$uid/g" "$HERE/tools/seed_runtime_prefs.sql" > "$HERE/seed_prefs.tmp.sql"
+            if sqlite3 /data/oculus/preferences/db/system.db < "$HERE/seed_prefs.tmp.sql"; then
+                echo "seeded runtime preference schema for uid $uid"
+            else
+                echo "WARNING: preference schema seed failed"
+            fi
+        else
+            echo "WARNING: could not resolve $RUNTIME uid; preference schema not seeded"
+        fi
+    fi
+    spawn settingsserver env LD_PRELOAD=$SYSEXT/lib64/log.so:$SYSEXT/lib64/hzxr_prefs.so $SYSEXT/bin/hzxr_settingsserver; wait_service PreferencesService
     spawn vrfocusserver $SYSEXT/bin/hzxr_vrfocusserver;                 wait_service vrfocus
     java_tool ipchelper RuntimeIpcHelper;                               wait_service runtimeipchelper
     # Stub for system_server's interoperable_volumetric_window (ClientMgr init waits on it forever on the GSI).

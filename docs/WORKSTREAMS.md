@@ -498,3 +498,12 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   unpaired/asleep; hand tracking state CREATED/frequency zero with all hand props unset (gated by PreferencesManager keys
   hand_tracking_enabled/opt_in via v71 Settings Hands). trackinginterface_cli absent on GSI. Device results appended to
   docs/TRACKING_BRINGUP.md. Commit f126862.
+
+- 2026-12-30 (device round 5) - XR runtime works end to end (parent, xr/**): fixed hzxr_prefs.so SQL (SELECT 2, two
+  params, always one row), seeded the runtime's 130-key preference schema into PreferencesService from VrDriver's own
+  r/bm.json+r/bg.json (xr/seed_prefs.py, sqlite3 in hzxr.sh start), registered PreferencesManager in the GSI's
+  name-keyed SystemServiceRegistry (xr/runtime/SystemServiceHooks.java) so VrRuntimeService init completes (14.2 s),
+  bundled libripcclient.oculus.so in FlatXr + appended Meta public libraries to /system/etc/public.libraries.txt with
+  nopreload (reboot needed), and made FlatXr call forwardloader xrInitializeLoaderKHR + enumerate extensions.
+  Device result: xrCreateInstance/Session 0, session state 5, frame 1500 shouldRender=1 xrEndFrame=0, stereo test card
+  visible in both eyes (evidence/xr-openxr-testcard.png). v71 daemons restored, display asleep.

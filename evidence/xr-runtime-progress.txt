@@ -64,3 +64,27 @@ ROUND 2 (after async VrDriver init + parent VolumetricStub):
   because the runtime dies at the Java NPE above.
 - Stale-prefs mystery: wiping /data/oculus/preferences/db/*.db + .hzxr lets hzxr_settingsserver (log.so only) create
   the DB and register PreferencesService; a second start against that DB with hzxr_prefs fails the V0->V1 upgrade.
+
+
+
+ROUND 3 (2026-12-30, parent): OpenXR runtime works end to end
+- prefs.cpp fixed in three device-tested steps: SELECT 3 -> SQLite upgrade failed ("Upgrading PrefStore to latest
+  version failed", statement stepped unbound needs one row); SELECT 3 WHERE ?1... -> SQLITE_RANGE (binder binds two
+  parameters); SELECT 2 (Read & Write; enum is 0/1/2 not a bitmask) always-one-row two-parameter query works.
+- seed_prefs.py + hzxr.sh start: 130 runtime schema keys from VrDriver's r/bm.json + r/bg.json inserted into
+  /data/oculus/preferences/db/system.db for uid 10185 (permissions rows included); "does not exist in table" gone.
+- SystemServiceHooks.java: registers a ServiceFetcher for horizonos.os.preferences.PreferencesManager; the GSI's
+  SystemServiceRegistry is name-keyed (SYSTEM_SERVICE_NAMES Class->String, SYSTEM_SERVICE_FETCHERS String->fetcher).
+  byClass lookup succeeds; VrRuntimeService init completes: "stock onCreate finished in 14249 ms".
+- FlatXr: bundles libripcclient.oculus.so; hzxr.sh install appends the Meta public-libraries lists to
+  /system/etc/public.libraries.txt with "nopreload" (zygote 32-bit otherwise crash-loops preloading libhzos.meta.so;
+  needs a reboot because zygote reads the list once).
+- FlatXr OpenXR: call forwardloader's exported xrInitializeLoaderKHR(VM, activity) first; enumerate extensions
+  (count=206, XR_KHR_android_create_instance NOT offered by this v2.10 runtime); enable XR_KHR_opengl_es_enable.
+- Result (logcat -s FlatXr): xrInitializeLoaderKHR: 0, xrNegotiateLoaderRuntimeInterface: 0, xrCreateInstance: 0,
+  xrGetSystem: 0, graphics requirements: 0, xrCreateSession: 0, xrCreateReferenceSpace: 0, xrCreateSwapchain: 0,
+  session state 5, xrBeginSession: 0, frame 0..1500, shouldRender=1, xrEndFrame=0 (~60 fps).
+- SurfaceFlinger layers: vr_compositor_3664x1920#140, vr_compositor_protected_3664x1920#142,
+  vr_compositor_with_depth_test_3664x1920#144. Screenshot while live: evidence/xr-openxr-testcard.png (stereo
+  colour-bar test card quad in both eyes).
+- Stopped with hzxr.sh stop; v71 daemons restored; display asleep (mWakefulness=Asleep).

@@ -70,6 +70,21 @@ bool loadRuntime() {
         LOGE("dlopen: %s", dlerror());
         return false;
     }
+    // Android "Context OpenXR client" init: call the forward loader's exported xrInitializeLoaderKHR with the
+    // JavaVM/activity before negotiating. Without it libvrapiimpl treats the process as a legacy client and
+    // xrCreateInstance refuses XR_KHR_android_create_instance (device-tested: failed -9 by getProc lookup only).
+    auto initialize = reinterpret_cast<PFN_xrInitializeLoaderKHR>(dlsym(library, "xrInitializeLoaderKHR"));
+    if (initialize) {
+        XrLoaderInitInfoAndroidKHR initInfo{XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR};
+        initInfo.applicationVM = g.vm;
+        initInfo.applicationContext = g.activity;
+        if (!check(initialize(reinterpret_cast<const XrLoaderInitInfoBaseHeaderKHR*>(&initInfo)),
+                   "xrInitializeLoaderKHR")) {
+            return false;
+        }
+    } else {
+        LOGE("no exported xrInitializeLoaderKHR");
+    }
     auto negotiate = reinterpret_cast<PFN_xrNegotiateLoaderRuntimeInterface>(
         dlsym(library, "xrNegotiateLoaderRuntimeInterface"));
     if (!negotiate) {
@@ -90,26 +105,52 @@ bool loadRuntime() {
 }
 
 bool createInstance() {
-    // Optional for a runtime; harmless when it is missing.
-    PFN_xrVoidFunction init = nullptr;
-    if (XR_SUCCEEDED(g.getProc(XR_NULL_HANDLE, "xrInitializeLoaderKHR", &init)) && init) {
-        XrLoaderInitInfoAndroidKHR info{XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR};
-        info.applicationVM = g.vm;
-        info.applicationContext = g.activity;
-        check(reinterpret_cast<PFN_xrInitializeLoaderKHR>(init)(
-                  reinterpret_cast<const XrLoaderInitInfoBaseHeaderKHR*>(&info)),
-              "xrInitializeLoaderKHR");
+    // Ask the runtime which instance extensions it actually offers and enable only those. The v2.10 runtime
+    // rejects XR_KHR_android_create_instance ("not supported", XR_ERROR_RUNTIME_FAILURE) even after a successful
+    // xrInitializeLoaderKHR, so hard-coding the list fails on the headset.
+    bool hasCreateInstance = false, hasGles = false, hasSwapchain = false, listed = false;
+    auto enumerate = proc<PFN_xrEnumerateInstanceExtensionProperties>("xrEnumerateInstanceExtensionProperties");
+    if (enumerate) {
+        uint32_t count = 0;
+        XrResult result = enumerate(nullptr, 0, &count, nullptr);
+        LOGI("xrEnumerateInstanceExtensionProperties -> %d, count=%u", result, count);
+        if (XR_SUCCEEDED(result) && count > 0) {
+            XrExtensionProperties props[128];
+            if (count > 128) count = 128;
+            for (uint32_t i = 0; i < count; ++i) memset(&props[i], 0, sizeof(props[i]));
+            for (uint32_t i = 0; i < count; ++i) props[i].type = XR_TYPE_EXTENSION_PROPERTIES;
+            uint32_t written = 0;
+            if (XR_SUCCEEDED(enumerate(nullptr, count, &written, props))) {
+                listed = true;
+                for (uint32_t i = 0; i < written && i < count; ++i) {
+                    LOGI("runtime extension: %s v%u", props[i].extensionName, props[i].extensionVersion);
+                    if (!strcmp(props[i].extensionName, XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME)) hasCreateInstance = true;
+                    if (!strcmp(props[i].extensionName, XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME)) hasGles = true;
+                    if (!strcmp(props[i].extensionName, XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME)) hasSwapchain = true;
+                }
+            }
+        }
     }
-    const char* extensions[] = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME, XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME,
-                                XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME};
+    if (!listed) {
+        // This runtime's enumerate call reports nothing before the instance exists; the GLES path is core to it.
+        hasGles = true;
+        hasSwapchain = g.desktop;
+    }
+    const char* extensions[3];
+    uint32_t extensionCount = 0;
+    if (hasCreateInstance) extensions[extensionCount++] = XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME;
+    if (hasGles) extensions[extensionCount++] = XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME;
+    if (g.desktop && hasSwapchain) extensions[extensionCount++] = XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME;
+    LOGI("enabling %u extensions (create_instance=%d gles=%d swapchain=%d)", extensionCount, hasCreateInstance,
+         hasGles, hasSwapchain);
     XrInstanceCreateInfoAndroidKHR android{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
     android.applicationVM = g.vm;
     android.applicationActivity = g.activity;
-    XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO, &android};
+    XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO, hasCreateInstance ? &android : nullptr};
     strcpy(info.applicationInfo.applicationName, "HZOS Flat XR");
     strcpy(info.applicationInfo.engineName, "none");
     info.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 34);
-    info.enabledExtensionCount = g.desktop ? 3 : 2;
+    info.enabledExtensionCount = extensionCount;
     info.enabledExtensionNames = extensions;
     auto create = XR(xrCreateInstance);
     return create && check(create(&info, &g.instance), "xrCreateInstance");

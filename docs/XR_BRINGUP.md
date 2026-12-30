@@ -14,8 +14,10 @@ device. Background is in `VRSHELL_RUNTIME.md` (this is its E6).
 | --- | --- |
 | 0, flat stereo | **Works [D]**: same desktop in both eyes (`artifacts/device-tests/xr-flat-1.png`) |
 | 1, install | **Works [D]**, after the remount, permission and `apexd` fixes that are now in the scripts |
-| 2, runtime | **[D]** The broker stays up, the runtime connects, `CompositorServer` starts and `HzosXrSurface` creates `vsync_kick`. ActivityManager then killed it, because init held the main thread for about 23 s (limit 20 s). Fixed offline, not re-tested |
-| 3 to 5 | Not reached |
+| 2, runtime | **Works [D]** (2026-12-30): `HzosXrRuntime: stock onCreate finished in ~14.5 s`; the process stays up |
+| 3, compositor | **Works [D]**: `vr_compositor_3664x1920`, `vr_compositor_protected_3664x1920`, `vr_compositor_with_depth_test_3664x1920` layers exist in SurfaceFlinger |
+| 4, OpenXR test card | **Works [D]**: `xrInitializeLoaderKHR: 0`, `xrCreateInstance: 0`, `xrCreateSession: 0`, session state 5 (focused), `frame 1500, shouldRender=1, xrEndFrame=0` (~60 fps); stereo colour-bar quad composited in both eyes (`evidence/xr-openxr-testcard.png`) |
+| 5, Android on head-locked screen | Not yet re-tested |
 
 ## How the v2.10 runtime works
 
@@ -45,7 +47,11 @@ OpenXR app
 | `runtimeipcbroker` jumps through a null pointer in `connect()` [D]. It calls `IPackageManagerNative` slot `+0x90`, `getVersionNameForPackage`, one of three methods Meta appended to that AIDL [V] | `CODE_PATCHES` in `stage.py` turns one `cbz` at `0x7cac` into `b`, taking the stock "Cannot get package_native service" branch. The client version stays empty |
 | Native init takes about 23 s inside `onCreate`, and ActivityManager kills the service at 20 s [D] | `xr/runtime/AsyncRuntimeAppFactory.java` replaces the manifest's `appComponentFactory` and runs the stock `onCreate` on a `HandlerThread`. The component name and stock bytecode are unchanged |
 | The runtime's process name differs from its package, so preferences were denied [D] | `xrshim.cpp` maps pid to uid to package, and answers `PermissionCache::checkCallingPermission` for root, system and the runtime |
-| No app schema is ever registered, so each preference key is denied and the runtime retries in a loop [D] | `shim/prefs.cpp`, preloaded into the v2.10 `settingsserver` only, grants the per-key lookup. The caller check above still applies |
+| Every key is denied as `register listener denied due to lack of permission` [D] | `shim/prefs.cpp` (preloaded into the v2.10 `settingsserver` together with the `log.so` shim) rewrites only the `SELECT MAX(permission) FROM permissions WHERE key = ? AND package_uid = ?` lookup to `SELECT 2 WHERE ?1 IS NOT NULL OR ?1 IS NULL OR ?2 IS NOT NULL OR ?2 IS NULL`. The permission enum is 0 None / 1 Read / 2 Read & Write (not a bitmask, 3 is rejected); the replacement must return one row and take two parameters because the PrefStore V1->V2 upgrade steps the same statement unbound and expects `SQLITE_ROW` (a plain `SELECT 3` or `SELECT 3 WHERE ? IS NOT NULL` broke the upgrade or binding, device-tested). The caller check above still applies |
+| Keys still fail as `does not exist in table` / `unreadable type from database` [D] | The GSI's AOSP package manager never sends app schemas to PreferencesService. `xr/seed_prefs.py` converts the runtime APK's own raw schema resources (`r/bm.json`, `r/bg.json`: 130 keys with type/scope/default/owner) into idempotent SQL; `hzxr.sh start` applies it with the on-device `sqlite3` CLI for the runtime uid before the daemon opens the database |
+| `getSystemService(PreferencesManager.class)` returns null: NPE in `VrRuntimeService$UserContext.<init>` (`addListener`) and `LatestPreferencesManager`/`X.9J` [D] | `xr/runtime/SystemServiceHooks.java` (called from `AsyncRuntimeAppFactory` before the stock `onCreate`) registers a `ServiceFetcher` proxy for `horizonos.os.preferences.PreferencesManager`. This framework is name-keyed: `SYSTEM_SERVICE_NAMES` is Class->String, `SYSTEM_SERVICE_FETCHERS` is String->fetcher; `SYSTEM_SERVICE_CLASS_NAMES` is unrelated String->String bookkeeping (putting the class there did nothing) |
+| FlatXr aborts: `libripcclient.oculus.so not found`, then `libossdk.oculus.so` / `libripcmanager.oculus.so not found` / `not accessible for namespace "clns-6"` [D] | FlatXr.apk bundles the staged `libripcclient.oculus.so`; `hzxr.sh install` appends the staged `public.libraries-{meta,oculus}.txt` lists to `/system/etc/public.libraries.txt` (the stock linker reads the `-oculus`/`-meta` names, the GSI's bionic only reads the standard file), each with `nopreload`: zygote preloads listed public libraries and the 32-bit zygote aborts with `Error preloading public library libhzos.meta.so ... not found` otherwise. Zygote reads the list once, so this needs a reboot after install |
+| OpenXR: `xrCreateInstance FAILED: -9` (`Extension XR_KHR_android_create_instance not supported`), then `no xrGetOpenGLESGraphicsRequirementsKHR: -7` [D] | FlatXr now calls the forward loader's exported `xrInitializeLoaderKHR` with the JavaVM/activity before negotiation, enumerates the runtime's instance extensions (`xrEnumerateInstanceExtensionProperties`, 206 entries; `XR_KHR_android_create_instance` is not among them) and enables only supported ones (`XR_KHR_opengl_es_enable`, plus `XR_KHR_android_surface_swapchain` for desktop). The instance is created without the Android create-info chain because loader init already supplied VM/activity |
 | Meta composes through its "Strata" service by default [V] | `persist.oculus.strata.disable=true`, Meta's own switch to SurfaceFlinger |
 | Only `ACCESS_SURFACE_FLINGER` holders may create a top-level layer | `VrDriver.apk` is signed with the AOSP platform test key, which the GSI uses [V] |
 | Meta's framework classes are not on the GSI boot classpath | The v2.10 `com.oculus.os.platform` and `hzos-framework` dex files are added to the APK |
@@ -209,3 +215,48 @@ change how v71 apps behave, so do not judge v71 panels in the same session. `HZX
 | `xr/flatxr/` | OpenXR test client; needs no OpenXR loader |
 | `xr/scripts/hzxr.sh` | On-device control script |
 | `xr/tools/` | `ota_get.py`, `dexview.py`, `fn.py` for further analysis |
+
+
+## Device verification (2026-12-30, parent, headset on GSI)
+
+Run on the headset after a clean GSI reboot (needed once so zygote reads the updated
+`/system/etc/public.libraries.txt`):
+
+```
+adb root
+adb shell sh /data/local/tmp/hzxr/tools/hzxr.sh install    # after pushing the rebuilt stage tools
+# reboot to GSI (boot_kernel_gsi.py)
+adb shell sh /data/local/tmp/hzxr/tools/hzxr.sh start
+adb shell sh /data/local/tmp/hzxr/tools/hzxr.sh client
+```
+
+Observed, in order:
+
+- `hzxr.sh start`: `seeded runtime preference schema for uid 10185`, every daemon `found`,
+  `HzosXrRuntime: registered horizonos.os.preferences.PreferencesManager with SystemServiceRegistry
+  (... byClass=horizonos.os.preferences.PreferencesManager, byName=horizonos.os.preferences.PreferencesManager, ...)`,
+  `HzosXrRuntime: stock onCreate finished in 14249 ms`, runtime pid alive. No `Failed to register with
+  PreferencesManager`, no `FATAL EXCEPTION: VrRuntimeInit`.
+- `hzxr.sh status`: `vr_compositor_3664x1920#140`, `vr_compositor_protected_3664x1920#142`,
+  `vr_compositor_with_depth_test_3664x1920#144`.
+- `hzxr.sh client` (`logcat -s FlatXr`):
+  `xrInitializeLoaderKHR: 0` -> `xrNegotiateLoaderRuntimeInterface: 0` ->
+  `xrEnumerateInstanceExtensionProperties -> 0, count=206` -> `enabling 1 extensions (create_instance=0 gles=1 swapchain=0)`
+  -> `xrCreateInstance: 0` -> `xrGetSystem: 0` -> `graphics requirements: 0` -> `xrCreateSession: 0` ->
+  `xrCreateReferenceSpace: 0` -> `xrCreateSwapchain: 0` -> `xrEnumerateSwapchainImages: 0` ->
+  `session state 5` (focused) -> `xrBeginSession: 0` -> `frame 0, shouldRender=1, xrEndFrame=0` ->
+  `frame 300/600/900/1200/1500, shouldRender=1, xrEndFrame=0` (about 60 fps for 25 s, then left running while
+  the screenshot was taken). No fatalities in `com.oculus.vrruntimeservice` or `com.hzos.flatxr`.
+- `screencap` while the session was live shows the compositor's stereo output: the colour-bar test card quad in a
+  white frame in both the left and right eye (`evidence/xr-openxr-testcard.png`).
+- Afterwards `hzxr.sh stop` restored the v71 `hzos_settingsserver` / `hzos_vrfocusserver` and the display was
+  put back to sleep (`mWakefulness=Asleep`).
+
+Not yet verified: test 5 (Android virtual display on the head-locked quad via `hzxr.sh client desktop`), the
+runtime's own `always-on`/home environment, input from controllers/hands into sessions, and behaviour across a
+reboot without `hzxr.sh stop` (the v71 daemons then start against the v2.10-modified preferences copy; it worked
+during bring-up but was not re-checked).
+
+Note for tests: `ro.vros.build.version=210` stays set until reboot after `start`, so v71 panels should not be
+judged in the same boot. FlatXr.apk now bundles the staged `libripcclient.oculus.so` (~6 MB) because a data app's
+linker namespace cannot dlopen the system_ext copy by name.

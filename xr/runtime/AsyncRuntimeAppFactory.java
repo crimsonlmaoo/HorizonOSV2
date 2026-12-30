@@ -42,6 +42,9 @@ public final class AsyncRuntimeAppFactory extends AppComponentFactory {
         private void initialize() {
             long start = System.nanoTime();
             Log.i(TAG, "stock onCreate started off the main thread");
+            // The GSI framework has no horizonos.os.preferences.PreferencesManager system service; register one
+            // before the stock code asks for it (UserContext, LatestPreferencesManager X.9J, VolumeReceiver).
+            SystemServiceHooks.installPreferencesManager(getApplicationContext() != null ? getApplicationContext() : this);
             super.onCreate();
             ready = true;
             Log.i(TAG, "stock onCreate finished in " + (System.nanoTime() - start) / 1_000_000 + " ms");

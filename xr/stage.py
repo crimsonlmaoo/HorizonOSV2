@@ -327,8 +327,8 @@ def build_vrdriver():
             for name in sorted(n for n in archive.namelist() if n.endswith(".dex")):
                 out.writestr(zipfile.ZipInfo(f"classes{index}.dex"), archive.read(name), zipfile.ZIP_DEFLATED)
                 index += 1
-        dex = build_dex([HERE / "runtime/AsyncRuntimeAppFactory.java"], "runtime",
-                        sorted((HERE / "runtime/stubs").rglob("*.java")))
+        dex = build_dex([HERE / "runtime/AsyncRuntimeAppFactory.java", HERE / "runtime/SystemServiceHooks.java"],
+                        "runtime", sorted((HERE / "runtime/stubs").rglob("*.java")))
         out.write(dex, f"classes{index}.dex", zipfile.ZIP_DEFLATED)
     sign(unsigned, STAGE / "apks/VrDriver-hzos.apk")
 
@@ -396,7 +396,13 @@ def build_apks():
     compile_native([HERE / "flatxr/flatxr.cpp"], library, "-I", include, "-llog", "-lEGL", "-lGLESv3", "-landroid", "-ldl",
                    static_cxx=True)
     dex = build_dex([HERE / "flatxr/FlatXrActivity.java"], "flatxr")
-    build_apk(HERE / "flatxr/AndroidManifest.xml", STAGE / "apks/FlatXr.apk", dex, [library])
+    # The runtime's libopenxr_forwardloader.so loads the RuntimeIPC client with dlopen("libripcclient.oculus.so").
+    # System apps find it in /system_ext/lib64, a data app's linker namespace does not, so bundle the same staged
+    # file in FlatXr's own lib dir (its only non-public dependency is libbinder_ndk.so, which is public).
+    ripcclient = STAGE / "system_ext/lib64/libripcclient.oculus.so"
+    if not ripcclient.is_file():
+        raise SystemExit("FlatXr needs the staged libripcclient.oculus.so: run the libs step before apks")
+    build_apk(HERE / "flatxr/AndroidManifest.xml", STAGE / "apks/FlatXr.apk", dex, [library, ripcclient])
 
 
 def build_tools():
@@ -408,6 +414,11 @@ def build_tools():
         "-nostdlib++", "-o", STAGE / "tools/setro", HERE / "shim/setro.c")
     for script in (HERE / "scripts").glob("*.sh"):
         write(STAGE / "tools" / script.name, script.read_bytes().replace(b"\r\n", b"\n"))
+    # Preference schema SQL for PreferencesService, generated from the runtime APK's own raw resources.
+    import seed_prefs  # noqa: E402
+    sql, count = seed_prefs.build_sql(STAGE / "apks/VrDriver-hzos.apk")
+    write(STAGE / "tools/seed_runtime_prefs.sql", sql.encode("utf-8"))
+    print(f"seeded {count} runtime preference keys -> tools/seed_runtime_prefs.sql")
 
 
 def manifest():
