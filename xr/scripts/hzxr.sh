@@ -242,6 +242,14 @@ start)
     spawn vrdevice $SYSEXT/bin/hzxr_vrdevicemanagerserver;              wait_service vrdevice
     spawn runtimeipcbroker $SYSEXT/bin/hzxr_runtimeipcbroker
     wait_service oculus.internal.IRuntimeIpcBroker/default || { tail -5 "$HERE/runtimeipcbroker.log"; exit 1; }
+    # Mixed Reality system service (stock late_start user system): dlopens libmrengine.so, which registers the
+    # RuntimeIPC server "MrSystemServiceIPCServer". The v2.10 runtime connects to it at init (previous boots
+    # logged RipcClient establishConnection FAILED for MrSystemServiceIPCServer), and the tracking hand engine
+    # reports mr_service_connected against the same MR service. Start it before the runtime service.
+    mkdir -p /data/misc/mrsystemservice
+    chmod 0775 /data/misc/mrsystemservice
+    chown system:system /data/misc/mrsystemservice
+    spawn mrsystemservice $SYSEXT/bin/hzxr_mrsystemservice
     dumpsys deviceidle whitelist +$RUNTIME >/dev/null
     input keyevent KEYCODE_WAKEUP # the compositor waits for a vsync, which an idle display does not produce
     logcat -c
@@ -273,7 +281,7 @@ client)
     ;;
 
 status)
-    for name in settingsserver vrfocusserver ipchelper vwrstub vrdevice runtimeipcbroker; do
+    for name in settingsserver vrfocusserver ipchelper vwrstub vrdevice runtimeipcbroker mrsystemservice; do
         running $name && echo "up    $name" || { echo "DOWN  $name"; tail -2 "$HERE/$name.log" 2>/dev/null; }
     done
     pid=$(pidof com.oculus.vrruntimeservice)
@@ -285,7 +293,7 @@ status)
 
 stop)
     am force-stop com.hzos.flatxr; am stop-service -n $SERVICE >/dev/null 2>&1; am force-stop $RUNTIME
-    for name in runtimeipcbroker vrdevice ipchelper vwrstub vrfocusserver settingsserver; do halt $name; done
+    for name in mrsystemservice runtimeipcbroker vrdevice ipchelper vwrstub vrfocusserver settingsserver; do halt $name; done
     if [ -d /data/oculus/preferences.v71 ]; then
         rm -rf /data/oculus/preferences.v210; mv /data/oculus/preferences /data/oculus/preferences.v210
         mv /data/oculus/preferences.v71 /data/oculus/preferences

@@ -56,10 +56,16 @@ DAEMONS = {  # stock binary -> name on the GSI
     "vrfocusserver": "hzxr_vrfocusserver",
     "vrdevicemanagerserver": "hzxr_vrdevicemanagerserver",
     "runtimeipcbroker": "hzxr_runtimeipcbroker",
+    # Mixed Reality system service: loads libmrengine.so, which hosts the RuntimeIPC server
+    # "MrSystemServiceIPCServer" the v2.10 runtime connects to (and the tracking hand engine's
+    # "mr_service_connected" flag looks for). Stock init starts it as late_start user system.
+    "mrsystemservice": "hzxr_mrsystemservice",
 }
 # dlopen()ed by name from the runtime, libossdk or its lazy loader.
 DLOPEN = ("libossdk.oculus.so", "libripcclient.oculus.so", "libruntimeipcservice.so",
           "libosndk.libripcmanager.lazy.so", "libosndk.lazy.so", "libtrackingserviceclients.so",
+          # dlopen()ed by hzxr_mrsystemservice (/odm-style system_ext /system_ext/lib64): hosts MrSystemServiceIPCServer.
+          "libmrengine.so",
           # v2.10 framework-side memory broker implementation: loaded by hzxr_memorybroker (see tools/memorybroker_daemon.cpp)
           "libmemorybroker.so")
 CONFIG = ("system/system/etc/device_props.json", "system/system/etc/display.conf")
