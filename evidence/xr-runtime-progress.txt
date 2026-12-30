@@ -41,3 +41,26 @@ All tests on the real headset, GSI LineageOS 21 Android 14, root adb, SELinux pe
    - Non-fatal noise: PreferencesService denies some per-key permissions ("check app key's permission field"),
      runtime retries "Failed to register with PreferencesManager, will retry in LazyInitialize"; SpatialWindowManager
      role holder lookup throws SecurityException (caught); horizonos.permission.READ/SET_VR_DEVICE_PARAMS denied.
+
+
+ROUND 2 (after async VrDriver init + parent VolumetricStub):
+- Async VrDriver onCreate (appComponentFactory hook) removes the 20 s ANR kill.
+- New parent stub xr/java/VolumetricStub.java (registered by hzxr.sh as service interoperable_volumetric_window):
+  the runtime calls it (transactions 2,4,22,18,25 from uid 10185) instead of blocking in
+  VolumetricWindowManagerImpl::getService().
+- Runtime run reaches: compositor surfaces (vr_compositor_3664x1920, _protected_, _with_depth_test_) + volumetric stub
+  calls, then Java VrRuntimeInit thread dies with
+  NullPointerException: PreferencesManager.addListener(...) on a null object reference
+  at VrRuntimeService$UserContext.<init> <- handleUserSwitched <- VrRuntimeService.onCreate(:76).
+  Cause: Java PreferencesManager failed to register because PreferencesService denies per-key permissions for
+  uid 10185 ("hand_tracking_override_frequency: register listener denied ... check app key's permission field").
+- hzxr_prefs.so (agent's per-key permission override) DOES preload (log "HzosXrPrefs: per-key permission lookup
+  overridden") but when it is preloaded into hzxr_settingsserver on a fresh empty v2.10 preferences DB, the daemon
+  exits with "Upgrading PrefStore to latest version failed" (same upgrade that succeeds with log.so only).
+  Without hzxr_prefs.so, settingsserver starts and binds PreferencesService but denies per-key permission for the
+  runtime -> runtime Java NPE. This is the active blocker.
+- FlatXr link fix: libflatxr.so was missing __cxa_guard_acquire; stage.py now links flatxr.cpp with
+  -static-libstdc++ (static libc++); rebuilt FlatXr.apk installs; the OpenXR client launch has not yet been re-tested
+  because the runtime dies at the Java NPE above.
+- Stale-prefs mystery: wiping /data/oculus/preferences/db/*.db + .hzxr lets hzxr_settingsserver (log.so only) create
+  the DB and register PreferencesService; a second start against that DB with hzxr_prefs fails the V0->V1 upgrade.

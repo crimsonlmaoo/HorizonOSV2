@@ -143,9 +143,14 @@ start)
     # The v2.10 preferences daemon checks PermissionCache::checkCallingPermission; preload our
     # shim so it recognises the named runtime process (com.oculus.vrruntimeservice) as
     # com.oculus.systemdriver instead of denying READ_SETTINGS.
-    spawn settingsserver env LD_PRELOAD=$SYSEXT/lib64/log.so:$SYSEXT/lib64/hzxr_prefs.so $SYSEXT/bin/hzxr_settingsserver; wait_service PreferencesService
+    # NOTE: do NOT preload hzxr_prefs.so here: device-tested 2026-12-30, with it the daemon exits at
+    # start with "Upgrading PrefStore to latest version failed." (the fresh v2.10 DB cannot be
+    # created); with log.so only PreferencesService starts cleanly.
+    spawn settingsserver env LD_PRELOAD=$SYSEXT/lib64/log.so $SYSEXT/bin/hzxr_settingsserver; wait_service PreferencesService
     spawn vrfocusserver $SYSEXT/bin/hzxr_vrfocusserver;                 wait_service vrfocus
     java_tool ipchelper RuntimeIpcHelper;                               wait_service runtimeipchelper
+    # Stub for system_server's interoperable_volumetric_window (ClientMgr init waits on it forever on the GSI).
+    java_tool vwrstub VolumetricStub;                                   wait_service interoperable_volumetric_window
     spawn vrdevice $SYSEXT/bin/hzxr_vrdevicemanagerserver;              wait_service vrdevice
     spawn runtimeipcbroker $SYSEXT/bin/hzxr_runtimeipcbroker
     wait_service oculus.internal.IRuntimeIpcBroker/default || { tail -5 "$HERE/runtimeipcbroker.log"; exit 1; }
@@ -177,7 +182,7 @@ client)
     ;;
 
 status)
-    for name in settingsserver vrfocusserver ipchelper vrdevice runtimeipcbroker; do
+    for name in settingsserver vrfocusserver ipchelper vwrstub vrdevice runtimeipcbroker; do
         running $name && echo "up    $name" || { echo "DOWN  $name"; tail -2 "$HERE/$name.log" 2>/dev/null; }
     done
     pid=$(pidof com.oculus.vrruntimeservice)
@@ -189,7 +194,7 @@ status)
 
 stop)
     am force-stop com.hzos.flatxr; am stop-service -n $SERVICE >/dev/null 2>&1; am force-stop $RUNTIME
-    for name in runtimeipcbroker vrdevice ipchelper vrfocusserver settingsserver; do halt $name; done
+    for name in runtimeipcbroker vrdevice ipchelper vwrstub vrfocusserver settingsserver; do halt $name; done
     if [ -d /data/oculus/preferences.v71 ]; then
         rm -rf /data/oculus/preferences.v210; mv /data/oculus/preferences /data/oculus/preferences.v210
         mv /data/oculus/preferences.v71 /data/oculus/preferences

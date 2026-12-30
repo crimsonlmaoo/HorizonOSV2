@@ -124,10 +124,14 @@ class Gsi:
         return self.cache[name]
 
 
-def compile_native(sources, output, *extra):
+def compile_native(sources, output, *extra, static_cxx=False):
     output.parent.mkdir(parents=True, exist_ok=True)
+    # static_cxx=True links libc++_static/libc++abi statically. flatxr.cpp needs it: function-local statics
+    # reference __cxa_guard_acquire/__cxa_guard_release, which -nostdlib++ leaves undefined and the APK
+    # does not ship libc++_shared.so ("cannot locate symbol __cxa_guard_acquire" on device).
+    stdlib = ("-static-libstdc++",) if static_cxx else ("-nostdlib++",)
     run(clang_plus_plus(find_ndk()), "--target=aarch64-linux-android29", "-shared", "-fPIC", "-O2", "-Wall", "-Werror",
-        "-Wno-return-type-c-linkage", "-fno-exceptions", "-fno-rtti", "-fvisibility=hidden", "-nostdlib++", "-o", output, *sources, *extra)
+        "-Wno-return-type-c-linkage", "-fno-exceptions", "-fno-rtti", "-fvisibility=hidden", *stdlib, "-o", output, *sources, *extra)
 
 
 def build_libs():
@@ -389,7 +393,8 @@ def build_apks():
     for header in OPENXR_HEADERS:
         fetch(OPENXR_URL.format(header), include / "openxr" / header)
     library = WORK / "libflatxr.so"
-    compile_native([HERE / "flatxr/flatxr.cpp"], library, "-I", include, "-llog", "-lEGL", "-lGLESv3", "-landroid", "-ldl")
+    compile_native([HERE / "flatxr/flatxr.cpp"], library, "-I", include, "-llog", "-lEGL", "-lGLESv3", "-landroid", "-ldl",
+                   static_cxx=True)
     dex = build_dex([HERE / "flatxr/FlatXrActivity.java"], "flatxr")
     build_apk(HERE / "flatxr/AndroidManifest.xml", STAGE / "apks/FlatXr.apk", dex, [library])
 
