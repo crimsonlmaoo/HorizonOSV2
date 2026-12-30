@@ -76,7 +76,19 @@ CODE_PATCHES = {
     # hzxr_memorybroker daemon it throttles the runtime and OpenXR apps (they are not "ALLOWLISTED"), so their
     # head-tracker/heart-hand shared memory stays unmapped (getHeadTrackerState() invalid -> frozen view). NOP the
     # branch so the region lookup proceeds. Device-tested 2026-12-30.
-    "libmemorybroker.so": [(0x184AC, bytes.fromhex("00030036"), bytes.fromhex("1f2003d5"))],
+    # MemoryBroker::getMemoryAllocation (const, 0x10d40):
+    #     ldrb w8, [x22, #0x48]   ; Client::hasAccess, computed by TrackingAccessMonitor from VR focus / app ops.
+    #                             ; On the GSI there is no VrShell/VR focus controller and the allowlist lives in
+    #                             ; Meta's system_server, so ordinary apps stay "does not have access (app ops or
+    #                             ; VR focus)" and the host reports EX_SECURITY reason 1 ("missing runtime
+    #                             ; permission(s)") for HEAD_TRACKER/HAND_TRACKER.
+    #     cbnz w8, 0x10e34        ; -> success path (dup allocation fd, copy name/size, set optional)
+    # Make the branch unconditional (b 0x10e34) so any client attached to a live MemoryBroker takes the normal
+    # success path. The allocation fd/name/size are still produced by the real code below 0x10e34.
+    "libmemorybroker.so": [
+        (0x184AC, bytes.fromhex("00030036"), bytes.fromhex("1f2003d5")),
+        (0x10F8C, bytes.fromhex("48f5ff35"), bytes.fromhex("aaffff17")),
+    ],
 }
 STOCK_FACTORY, ASYNC_FACTORY = "androidx.core.app.CoreComponentFactory", "com.hzos.xr.app.AsyncRuntimeAppFactory"
 EVENT_FLAG = "_ZN7android8hardware9EventFlag15createEventFlagEilPPS1_"

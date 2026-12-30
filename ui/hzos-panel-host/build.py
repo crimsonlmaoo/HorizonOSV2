@@ -123,7 +123,8 @@ def patch_manifest(name: str, data: bytes) -> tuple[bytes, list[str]]:
              f"android:permission={host.HOST_PERMISSION} on {len(TARGETS[name]['services'])} panel service(s)"]
     if name == "library":
         data = host.add_local_library_provider(data)
-        notes.append(f"local PackageManager Library provider at content://{host.LOCAL_LIBRARY_AUTHORITY}/apps")
+        notes.append(f"local PackageManager Library provider at content://{host.LOCAL_LIBRARY_AUTHORITY}/apps "
+                     "(Android launcher, Quest VR and SHELL_MAIN activities/services)")
     if name == "library" and (NAVBAR_PATCH / "patch_navbar_manifest.py").is_file():
         # Same package as the Navigator bar build: include its manifest edit so that one installed APK
         # serves both the hosted Library panel and SystemBarActivity.

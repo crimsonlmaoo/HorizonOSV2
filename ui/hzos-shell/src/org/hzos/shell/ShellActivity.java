@@ -53,6 +53,9 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
     private static final String TAG = "HzosShell";
     private static final ComponentName DEVICE_SETUP = new ComponentName("com.oculus.systemux",
             "com.oculus.panelapp.devicepairing.DevicePairingActivity");
+    private static final String FLAT_XR_PACKAGE = "com.hzos.flatxr";
+    private static final ComponentName FLAT_XR_ACTIVITY = new ComponentName(FLAT_XR_PACKAGE,
+            "com.hzos.flatxr.FlatXrActivity");
 
     /** Share of one eye's width the panel covers; wider panels blur towards the lens edge. */
     private static final float PANEL_WIDTH_FRACTION = 0.78f;
@@ -74,6 +77,7 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
         LinearLayout cardActions;
         TextView notice;
         PanelView dock;
+        TextView xrShortcut;
         View switcher;
         View apps;
     }
@@ -466,7 +470,17 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
                         .setPackage(target);
             }
         }
+        if (target.equals(FLAT_XR_PACKAGE) || FLAT_XR_ACTIVITY.equals(component)) {
+            intent.putExtra("world", true);
+            Log.i(TAG, "launching HZOS Flat XR with world=true");
+        }
         if (!start(intent)) showNotice(target + " cannot be opened on this image.");
+    }
+
+    /** Send the same component launch shape as the v71 panel, then let Shell route it normally. */
+    private void launchFlatXrFromDock() {
+        launch("{\"componentName\":\"" + FLAT_XR_ACTIVITY.flattenToShortString()
+                + "\",\"uri\":\"\"}");
     }
 
     private boolean start(Intent intent) {
@@ -526,6 +540,13 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
         pane.dock.setClickable(true);
         pane.frame.addView(pane.dock, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        pane.xrShortcut = button("HZOS XR", "oc_icon_headset_filled_24", this::launchFlatXrFromDock);
+        pane.xrShortcut.setContentDescription("Launch HZOS Flat XR in world-locked mode");
+        pane.xrShortcut.setVisibility(View.GONE);
+        FrameLayout.LayoutParams xr = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(40), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        pane.frame.addView(pane.xrShortcut, xr);
 
         pane.notice = text("", 14, TEXT);
         pane.notice.setBackground(rounded(SURFACE, 20));
@@ -612,6 +633,8 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
             boolean dockReady = anytime != null && anytime.isVisible();
             pane.dock.setSession(dockReady ? anytime : null);
             pane.switcher.setVisibility(dockReady ? View.GONE : View.VISIBLE);
+            pane.xrShortcut.setVisibility(dockReady ? View.VISIBLE : View.GONE);
+            if (dockReady) positionDockShortcut(pane);
             pane.cardTitle.setText(title);
             pane.cardText.setText(detail);
             pane.cardActions.removeAllViews();
@@ -625,6 +648,18 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
                     () -> start(new Intent(Settings.ACTION_SETTINGS))));
             pane.cardActions.addView(button("Android apps", null, this::toggleApps));
         }
+    }
+
+    private void positionDockShortcut(Pane pane) {
+        Bitmap frame = anytime == null ? null : anytime.frame();
+        if (frame == null || pane.dock.getWidth() <= 0 || pane.dock.getHeight() <= 0) return;
+        DockGeometry geometry = DockGeometry.fit(pane.dock.getWidth(), pane.dock.getHeight(),
+                Math.min(anytime.mainLayerWidth(), frame.getWidth()),
+                Math.min(anytime.mainLayerHeight(), frame.getHeight()));
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) pane.xrShortcut.getLayoutParams();
+        params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        params.bottomMargin = Math.round(geometry.shortcutBottomMargin(dp(8)));
+        pane.xrShortcut.setLayoutParams(params);
     }
 
     /** v71's Guardian client aborts its process when no Guardian service exists and this is not set. */

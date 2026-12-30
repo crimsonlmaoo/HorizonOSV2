@@ -37,6 +37,11 @@ final class DockGeometry {
         return x >= left && x <= right && y >= top && y <= bottom;
     }
 
+    /** Parent bottom margin that places a shortcut just above the dock crop. */
+    float shortcutBottomMargin(float gap) {
+        return Math.max(0f, bottom - top + gap);
+    }
+
     float sourceX(float x, int frameWidth) {
         return clamp((x - left) / Math.max(1f, right - left)) * sourceWidth / Math.max(1f, frameWidth);
     }

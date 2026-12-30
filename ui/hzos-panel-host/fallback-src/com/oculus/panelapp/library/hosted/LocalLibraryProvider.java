@@ -74,6 +74,10 @@ public final class LocalLibraryProvider extends ContentProvider {
 
         Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         addActivities(packageManager.queryIntentActivities(launcher, 0), apps);
+        // OpenXR apps on Quest can publish only the Oculus VR category instead of an Android
+        // launcher category. Keep those apps in the Library's local Apps list as well.
+        Intent vr = new Intent(Intent.ACTION_MAIN).addCategory("com.oculus.intent.category.VR");
+        addActivities(packageManager.queryIntentActivities(vr, 0), apps);
         Intent shellMain = new Intent("com.oculus.vrshell.SHELL_MAIN");
         addServices(packageManager.queryIntentServices(shellMain, 0), apps);
 

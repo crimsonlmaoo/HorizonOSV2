@@ -267,3 +267,56 @@ during bring-up but was not re-checked).
 Note for tests: `ro.vros.build.version=210` stays set until reboot after `start`, so v71 panels should not be
 judged in the same boot. FlatXr.apk now bundles the staged `libripcclient.oculus.so` (~6 MB) because a data app's
 linker namespace cannot dlopen the system_ext copy by name.
+
+## 6DoF head pose: the MemoryBrokerService fix (2026-12-30)
+
+Symptom: the OpenXR session ran and presented frames, but `xrLocateSpace(VIEW, LOCAL, ...)` returned
+`flags=0x0` (no orientation, no position) and the world-locked cards stayed frozen even though trackingservice
+reported valid 6DoF (`6DOF Valid: Yes`). The runtime gets its head pose from OSSDK `HeadTracker`, i.e. from the
+MemoryBroker shared-memory region `HEAD_TRACKER` (and `HAND_TRACKER` for hands), not from the tracking binder
+directly.
+
+Two problems had to be fixed:
+
+1. **No broker.** `oculus.internal.tracking.IMemoryBrokerService/default` is normally registered by stock
+   system_server (`Oculus` framework -> `memorybroker::registerService()`). The GSI's AOSP system_server never
+   does, so hosts could not register their shared-memory regions and every lookup returned null.
+   `xr/tools/memorybroker_daemon.cpp` (`hzxr_memorybroker`, started at `on early-boot` by
+   `xr/init/hzxr_memorybroker.rc`) now registers the minimal `interoperable_volumetric_window` stub the
+   library waits for and calls `memorybroker::registerService()` from the staged v2.10 `libmemorybroker.so`.
+   A root probe (`headtracker_probe`) then got `getHeadTrackerState: ok=1` with a real quaternion.
+2. **Access gates in `libmemorybroker.so`.** `xr/stage.py` `CODE_PATCHES["libmemorybroker.so"]` patches two
+   instructions (file offsets == virtual addresses in `.text`; both verified with `llvm-objdump`):
+   - `0x184AC`: `tbz w0, #0, 0x1850c` (bytes `00 03 00 36`) -> `nop` (`1f 20 03 d5`). Skips
+     `TrackingApiSuppressor::allows()` throttling (`EX_SECURITY 'request throttled'`); the runtime and
+     OpenXR apps are not in Meta's allowlist on the GSI.
+   - `0x10F8C`: `cbnz w8, 0x10e34` (bytes `48 f5 ff 35`) -> `b 0x10e34` (`aa ff ff 17`) in
+     `MemoryBroker::getMemoryAllocation`. Skips the per-client tracking-access check
+     (`Client::hasAccess` at `[x22+0x48]`, driven by AppOps / VR focus through `TrackingAccessMonitor`),
+     which can never turn true on the GSI because Meta's system_server tracking-access/focus provider does
+     not exist. The branch goes to the *normal* success path (`0x10e34`), which duplicates the registered
+     allocation fd and fills the name/size metadata - no fd or size is fabricated.
+
+Without the second patch `getSharedMemoryFileDescriptor` returns `EX_SECURITY 'missing runtime permission(s)'`
+(reason 1 is the host's label for "no allocation returned by `MemoryBroker::getMemoryAllocation`", not a
+missing Android manifest permission) and the client logs
+`MemoryBrokerClient: HeadTracker: failed to remap HEAD_TRACKER ...`. Details and the offline verifier are in
+`docs/MEMORYBROKER_FIX.md` and `xr/tools/mb_analysis/`; the permission/specifier analysis is in
+`docs/MEMORYBROKER_PERMS.md` and `xr/tools/mb_perms/`.
+
+Device verification after a clean GSI reboot with the rebuilt stage:
+
+- `hzxr.sh client world` (`logcat -s FlatXr`), frame 0 onwards:
+  `frame 0, shouldRender=1, xrEndFrame=0, quads=3` and
+  `head pose in LOCAL: result=0 flags=0x7 pos=(0.076, -0.155, 0.077) quat=(-0.511, -0.489, -0.485, 0.515)`,
+  then `frame 300/600/900/1200` with `flags=0x7` and slowly changing position/quaternion (live IMU/orientation
+  and positional pose, not a constant). Session state reached 5 (focused).
+- `grep -c 'failed to remap'` over the captured logcat: 0 (previously one line per second for HeadTracker,
+  Hands, Face and InputHub). The `Hands` client region now maps too, so hand data will flow once the tracking
+  engine itself is enabled (see `docs/TRACKING_BRINGUP.md`).
+- Evidence: `evidence/xr-memorybroker-headpose-log.txt` (logcat excerpt, pid 4192 after a fresh boot).
+
+Note: `trackingservice` only produces positional 6DoF while the headset is worn/moving; sitting unused on a
+table it can fall back to `3DOF (PosTracked=0, OrientTracked=1)`. The FlatXr `flags=0x7` lines above were
+captured right after `hzxr.sh start` while the engine was still in 6DoF. Still open: hand tracking itself
+(`frequency_mode zero` in `dumpsys tracking`) and controllers (Bluetooth off, none paired).

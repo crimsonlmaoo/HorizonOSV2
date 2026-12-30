@@ -229,6 +229,14 @@ class WireTest(unittest.TestCase):
 
 
 class PatchTest(unittest.TestCase):
+    def test_local_library_provider_includes_quest_vr_activities(self):
+        source = (HOST / "fallback-src" / "com" / "oculus" / "panelapp" / "library" /
+                  "hosted" / "LocalLibraryProvider.java").read_text(encoding="utf-8")
+        self.assertIn('new Intent(Intent.ACTION_MAIN).addCategory("com.oculus.intent.category.VR")', source)
+        self.assertIn("addActivities(packageManager.queryIntentActivities(vr, 0), apps);", source)
+        self.assertIn("new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)", source)
+        self.assertIn('new Intent("com.oculus.vrshell.SHELL_MAIN")', source)
+
     def test_library_patches_apply_once(self):
         with zipfile.ZipFile(source_apk("library")) as archive:
             dex = bytearray(archive.read("classes2.dex"))
@@ -281,6 +289,7 @@ class PatchTest(unittest.TestCase):
         record = json.loads(manifest_path.read_text(encoding="utf-8"))["library"]
         self.assertEqual(record["source_sha256"], build.TARGETS["library"]["sha256"])
         self.assertEqual(record["added_entries"], ["classes3.dex"])
+        self.assertTrue(any("Quest VR" in patch for patch in record["patches"]))
         with zipfile.ZipFile(output) as archive:
             provider = host.dex_patch.Dex(archive.read("classes3.dex"))
             classes = provider.class_names()

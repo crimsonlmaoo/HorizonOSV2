@@ -23,9 +23,10 @@ package org.hzos.shell;
 class DockGeometryHarness {
     public static void main(String[] args) {
         DockGeometry dock = DockGeometry.fit(1832f, 1920f, 1065, 85);
-        System.out.printf("%.2f %.2f %.2f %.5f %.5f %s%n", dock.top,
+        System.out.printf("%.2f %.2f %.2f %.5f %.5f %.2f %s%n", dock.top,
             dock.bottom - dock.top, dock.right - dock.left,
             dock.sourceX(dock.right, 1363), dock.sourceY(dock.bottom, 852),
+            dock.shortcutBottomMargin(8f),
             dock.contains(916f, dock.top) && !dock.contains(916f, dock.top - 1f));
     }
 }
@@ -44,7 +45,8 @@ class DockGeometryHarness {
         self.assertAlmostEqual(float(values[2]), 1832.0, places=1)
         self.assertAlmostEqual(float(values[3]), 1065 / 1363, places=5)
         self.assertAlmostEqual(float(values[4]), 85 / 852, places=5)
-        self.assertEqual(values[5], "true")
+        self.assertAlmostEqual(float(values[5]), 154.22, places=1)
+        self.assertEqual(values[6], "true")
 
     def test_shell_uses_the_anytime_service_and_no_longer_launches_systembaractivity(self):
         source = (SHELL / "src" / "org" / "hzos" / "shell" / "ShellActivity.java").read_text(
@@ -57,6 +59,15 @@ class DockGeometryHarness {
         self.assertIn("com.oculus.panelapp.anytimeui.AnytimeUIPanelService", panels)
         self.assertNotIn("SystemBarActivity", source)
         self.assertNotIn('button("Navigator bar"', source)
+
+    def test_xr_shortcut_uses_shell_launch_routing_and_world_extra(self):
+        source = (SHELL / "src" / "org" / "hzos" / "shell" / "ShellActivity.java").read_text(
+            encoding="utf-8")
+        self.assertIn('button("HZOS XR", "oc_icon_headset_filled_24", this::launchFlatXrFromDock)', source)
+        self.assertIn('launch("{\\"componentName\\":\\"" + FLAT_XR_ACTIVITY.flattenToShortString()', source)
+        self.assertIn('intent.putExtra("world", true)', source)
+        self.assertIn('Log.i(TAG, "launching HZOS Flat XR with world=true")', source)
+        self.assertIn("positionDockShortcut(pane)", source)
 
 
 if __name__ == "__main__":
