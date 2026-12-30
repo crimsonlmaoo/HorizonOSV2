@@ -54,3 +54,30 @@ re-signed with HZOS debug key -> artifacts\v71-quick\work\VrShell-useslib-resign
   VR compositor/runtime pieces) are not implemented in the GSI.
 - No Oculus native framework .so files were injected; VrShell's APK-embedded libs load via its
   classloader only when the process gets past service initialization.
+
+
+## Update (later same day): VrShell-v71ui + Oculus services staged in the same DSU
+
+All changes below persist in the DSU system_ext/data (no partition flashed; one-shot DSU +
+temporary fastboot boot of the v137 diagnostic image).
+
+- Merged platform jar (single-dex via d8 --min-api 29, 1,359,460 B) at
+  /system/system_ext/framework/com.oculus.os.platform.jar; VrShell-v71ui-resigned.apk at
+  /system/system_ext/priv-app/VrShell/VrShell.apk with privapp allowlist
+  com.oculus.vrshell-hzos.xml; appops/deviceidle: whitelist + RUN_IN_BACKGROUND /
+  RUN_ANY_IN_BACKGROUND allow + standby bucket active.
+- Services via /system/etc/init/hzos-oculus.rc: init.svc.hzos_settingsserver=running,
+  init.svc.hzos_vrfocusserver=running (publishers of PreferencesService and vrfocus).
+- VrShell logcat (pid 6335): Firebase/SoLoader/PreferencesManager/VrNotificationService/
+  ShellService start; PreferencesService denies Oculus preference keys
+  (shell_configuration_type, default_shell_application, debug_shell_input_filter) because
+  com.oculus.permission.READ_SETTINGS/WRITE_SETTINGS are not defined on the GSI (caught in Java).
+- Crash buffer: ShellMain thread SIGSEGV (null deref) at libshell.so+0x6e610c in
+  ShellAppBase::ShellAppBase (frame #01 0x63a94c calls 0x6e08dc ctor; null PreferencesManager
+  from OsSdkLoader). logcat: D OsSdkLoader: OSSDK loading module 'libossdk.oculus.so' /
+  E OsSdkLoader: OSSDK module 'libossdk.oculus.so' not found.
+  libossdk.oculus.so exists in v71 system_ext/lib64; closure analysis in docs/VRSHELL_RUNTIME.md.
+- Real v71 UI windows: LibraryPanelApp-v71resigned.apk -> SystemBarActivity shows the v71
+  Navigator bar (evidence/v71-navigator-bar.png); SystemUX-v71resigned.apk ->
+  DevicePairingActivity shows 'Welcome to Xbox Cloud Gaming (Beta)'
+  (evidence/v71-systemux-xbox-onboarding.png). HZOS Shell stays HOME and adds a Device setup tile.

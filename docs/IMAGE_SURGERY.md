@@ -152,3 +152,38 @@ adb shell dumpsys window | Select-String mCurrentFocus
 - **Oculus assets:** all four jars at `/system/system_ext/framework/` (952,169 / 16,633 / 8,205,952 / 462,375 bytes), permission XML present (170 bytes); 24 files in `/product/media/audio/ui`.
 - **VrShell:** stock manifest re-signed → `NoClassDefFoundError PreferencesManager`; manifest-patched (uses-library) re-signed → installs, launches, `MainActivity` resumed, no class error, class loader loads `/system_ext/framework/com.oculus.os.platform.jar`, then waits on missing `PreferencesService`/`vrfocus` binder services. Logcat evidence in `artifacts\device-tests\gsi-test2-boot-verify.txt` and the on-device logcat captured during the test.
 - **No flash:** everything used one-shot DSU + temporary `fastboot boot`; rebooting returns to stock Meta Android 14.
+
+## v71 VrShell + Oculus services staging (live DSU, 2026-12-30 later)
+
+The live DSU `system_gsi` ext4 was modified persistently (remount `/` and `/system/system_ext` rw) with the following layout:
+
+| Target | Source / builder |
+|---|---|
+| `/system/system_ext/framework/com.oculus.os.platform.jar` | `ui/v71-port/build_vrshell_v71ui.py` → `hzos_platform_merged_single.jar` (platform.jar + vros-framework.jar classes merged into one `classes.dex` with `d8 --min-api 29`; 1,359,460 B dex). |
+| `/system/system_ext/priv-app/VrShell/VrShell.apk` | `ui/v71-port/build_vrshell_v71ui.py` → `VrShell-v71ui-resigned.apk`: stock 2 dex + `classes3.dex` (vros), `classes4.dex` (oculus-system-services), `classes5.dex` (ocui); manifest `<uses-library com.oculus.os.platform required=false>` + declared normal `com.oculus.permission.READ_FOCUS_STATE`; five instruction patches (`patch_vrshell_v71ui.py`); `zipalign -p -f 4`; signed with the HZOS debug keystore. |
+| `/system/system_ext/etc/permissions/com.oculus.vrshell-hzos.xml` | `image/oculus_services/com.oculus.vrshell-hzos.xml` (privapp allowlist including `READ_PRIVILEGED_PHONE_STATE`, `INJECT_EVENTS`, `GET_DETAILED_TASKS`). |
+| `/system/system_ext/hzos_oculus/{bin,lib64}` | v71 `system_ext/bin/settingsserver`, `system/bin/vrfocusserver`; v71 libs `libpreferencesservice`, `libkvstore`, `libhzos.meta`, `libosutils`, `libuserutil`, `libvrfocus_interface-cpp`, `libprotobuf-cpp-full`; shims `libhzos_binder_compat` (preload), `libinsights`, `libreportstatsevent`, `libepsclient`. Extracted/staged by `image/oculus_services/stage_oculus_v71.py` from the v71 images. |
+| `/system/system_ext/bin/hzos_{settingsserver,vrfocusserver}` | Copies of the two daemons under `/system/system_ext/bin` so bionic selects the `[system]` linker namespace (APEX libs visible). |
+| `/system/etc/init/hzos-oculus.rc` | `image/oculus_services/hzos-oculus.rc`: creates `/data/oculus{,/settings,/preferences}` and runs both daemons with per-service `LD_LIBRARY_PATH` + `LD_PRELOAD`. |
+
+Required per-boot app-ops state for VrShell (not files): `dumpsys deviceidle whitelist +com.oculus.vrshell`, `appops set com.oculus.vrshell RUN_IN_BACKGROUND allow`, `appops set com.oculus.vrshell RUN_ANY_IN_BACKGROUND allow`, `am set-standby-bucket com.oculus.vrshell active` — otherwise its foreground service start throws `BackgroundServiceStartNotAllowedException`.
+
+On-device result with the above:
+
+- `init.svc.hzos_settingsserver=running`, `init.svc.hzos_vrfocusserver=running`; VrShell connects `PreferencesService` and `vrfocus`. `PreferencesService` still denies Oculus preference keys (`com.oculus.permission.READ_SETTINGS`/`WRITE_SETTINGS` are not defined on the GSI); VrShell catches those exceptions and falls back, so this is not fatal but is unresolved.
+- VrShell `ShellApplication` Java init completes (`ShellService` starts). The native `ShellAppBase::ShellAppBase` then SIGSEGVs at `libshell.so+0x6e610c` (null `PreferencesManager` from `OsSdkLoader` → `dlopen("libossdk.oculus.so")` fails: `OSSDK module 'libossdk.oculus.so' not found`). `libossdk.oculus.so` exists in v71 `system_ext/lib64` and pulls in the larger Oculus VR/tracking library closure — tracked in `docs/VRSHELL_RUNTIME.md`. HZOS Shell remains the visible HOME.
+- Reproduce the staging inputs offline: `image/oculus_services/build_shims.py` → `ui/v71-port/build_vrshell_v71ui.py` → `image/oculus_services/stage_oculus_v71.py` (all outputs under ignored `artifacts/`). `image/build_hzos_gsi.py` does **not** yet include this staging tree; the live DSU image was staged directly, so a fresh image rebuild from the repo scripts alone does not yet reproduce the modified DSU state.
+- Boot-tested on-device with the v137 diagnostic boot image; the combined HZOS-kernel + GSI image (`artifacts/boot/hzos-kernel-diagnostic-gsi.img`) was built later and is still awaiting a device boot test (`docs/KERNEL_BOOT.md`).
+
+### Real v71 UI windows on the headset (DSU, 2026-12-30 later)
+
+`ui/v71-port/build_v71_panel_ui.py` rebuilds two original v71 APKs from the extracted OTA files as debug-signed data apps for the GSI:
+
+| APK | Manifest edits | On-device result |
+|---|---|---|
+| `LibraryPanelApp.apk` → `LibraryPanelApp-v71resigned.apk` | 4× `uses-native-library required=false`; add `<uses-library com.oculus.os.platform required=false>` | `com.oculus.navigator.app.SystemBarActivity` renders the real v71 Navigator bar (settings/Wi-Fi/battery left, Meta/app-grid/people/cast centre, avatar/bell/clock right) as a full-panel window. Evidence: `evidence/v71-navigator-bar.png`. |
+| `SystemUX.apk` → `SystemUX-v71resigned.apk` | 2× `uses-native-library required=false`; add `<uses-library com.oculus.os.platform required=false>` | `com.oculus.panelapp.devicepairing.DevicePairingActivity` renders the real v71 "Welcome to Xbox Cloud Gaming (Beta)" onboarding screen (`com.oculus.systemux:DevicePairing` process alive). Evidence: `evidence/v71-systemux-xbox-onboarding.png`. |
+
+Without the `uses-library` edit LibraryPanelApp dies in `LibraryStandaloneApplication.onCreate` with `NoClassDefFoundError: Failed resolution of: Lcom/oculus/os/VrAccountManager`; without the `uses-native-library` edit PackageManager refuses the install. The repeated `com.oculus.vrshell` `ShellMain` SIGSEGV entries in logcat during these tests are the separate VrShell OSSDK crash; the panel processes stay alive.
+
+Both APKs were installed with `adb install -r -d --no-incremental` (data apps; the DSU's `/data` persists across GSI boots). HZOS Shell shows the LibraryPanelApp launcher tile and adds a guarded "Device setup" tile for SystemUX (`UiAutomator`-free check: `input tap` on the tile focused `com.oculus.systemux/...DevicePairingActivity`). These data-app installs are not yet part of `image/build_hzos_gsi.py`; a durable image should place the APKs in `/system/system_ext/priv-app/` and use the platform-signed `com.oculus.os.platform-res.apk`.

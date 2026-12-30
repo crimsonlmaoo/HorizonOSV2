@@ -288,6 +288,30 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   and never draws (HZOS Shell stays visible). Next: Oculus system services/compositor or
   HorizonCompat equivalents. No flash; one-shot DSU + temporary `fastboot boot` only.
 
+- 2026-12-30 - **Device test - Oculus v71 services + VrShell v71ui + real v71 panel UI (same DSU boot).**
+  Parent staged persistently into the DSU system_ext: merged single-dex `com.oculus.os.platform.jar`
+  (platform+vros, 1,359,460 B classes.dex via `d8 --min-api 29`), `VrShell-v71ui-resigned.apk`
+  (uses-library + declared normal READ_FOCUS_STATE + classes3-5 dex + 5 bytecode patches +
+  privapp allowlist + zipalign -p), and the Oculus services bundle (`hzos_settingsserver` =
+  PreferencesService, `hzos_vrfocusserver` = vrfocus; v71 binaries + 7 v71 libs + 4 NDK shims built
+  by `image/oculus_services/build_shims.py`, started by `/system/etc/init/hzos-oculus.rc`).
+  Result: `init.svc.hzos_settingsserver=running`, `init.svc.hzos_vrfocusserver=running`; VrShell
+  `ShellApplication` Java init completes (Firebase/SoLoader/PreferencesManager/VrNotificationService/
+  ShellService); `PreferencesService` denies Oculus preference keys (no READ_SETTINGS/WRITE_SETTINGS
+  definitions) non-fatally; then native `ShellAppBase::ShellAppBase` (libshell.so+0x6e610c, ShellMain
+  thread, null PreferencesManager) SIGSEGVs because `OsSdkLoader` cannot `dlopen("libossdk.oculus.so")`
+  (`OSSDK module 'libossdk.oculus.so' not found`); libossdk exists in v71 system_ext/lib64 and needs
+  a 43-lib closure + 3 missing symbols (docs/VRSHELL_RUNTIME.md). HZOS Shell stays HOME.
+  **Real v71 UI windows:** `LibraryPanelApp-v71resigned.apk` (uses-native-library required=false,
+  added uses-library com.oculus.os.platform, debug-signed) renders the real v71 Navigator bar
+  (`com.oculus.navigator.app.SystemBarActivity`); `SystemUX-v71resigned.apk` renders the real v71
+  "Welcome to Xbox Cloud Gaming (Beta)" DevicePairing screen (`com.oculus.systemux:DevicePairing`).
+  HZOS Shell v0.2 updated with tinted v71 tile icons, the Meta-glyph "Device setup" tile (tapping it
+  launches SystemUX) and v71 Quest UI sounds (sound playback not audibly verified). Evidence:
+  `evidence/v71-navigator-bar.png`, `evidence/v71-systemux-xbox-onboarding.png`; build tooling
+  `ui/v71-port/build_vrshell_v71ui.py`, `ui/v71-port/build_v71_panel_ui.py`,
+  `image/oculus_services/`. No flash; no stock changes.
+
 ## Integration contract
 
 - **No overlapping writes.** If a child needs a change in another workstream's path, it documents
@@ -388,3 +412,20 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   to the original private `LineageOSPort`; `upstream` is local `H:\LineageOSPort`. Note H: writes
   were extremely slow during this period, so staging/commit/push used a temporary copy of `.git`
   on C: then synced back.
+- 2026-12-30 - Oculus services workstream (GPT-6 Luna xhigh) completed `docs/OOCULUS_SERVICES.md`
+  (v71 init rc, Binder names/descriptors, SELinux labels, dependency closures, staging plan).
+- 2026-12-30 - VrShell runtime map workstream (Claude Opus 5.6 high) completed `docs/VRSHELL_RUNTIME.md`
+  (startup gates, libossdk closure, render path, v71 vs v2.10 runtime, real-UI-without-VrShell options,
+  ordered experiments; scripts/evidence under ignored `artifacts/scratch/vrshell_runtime/`).
+- 2026-12-30 - UI v71 assets/sounds + kernel/GSI boot-image subagent tasks completed: HZOS Shell stages
+  v71 icons + Quest UI sounds at build time (`ui/hzos-shell/build.py`, `docs/UI_PORT.md`); HZOS kernel +
+  v137 ramdisk boot image builder landed (`tools/device/build_hzos_kernel_gsi_boot.py`,
+  `docs/KERNEL_BOOT.md`; built `artifacts/boot/hzos-kernel-diagnostic-gsi.img`, not yet boot-tested).
+- 2026-12-30 - Parent brought device scripts into the repo (`image/oculus_services/`: shim C sources +
+  `build_shims.py`, `hzos-oculus.rc`, `com.oculus.vrshell-hzos.xml`, `stage_oculus_v71.py`;
+  `ui/v71-port/`: `dex_patch.py`, `patch_vrshell_v71ui.py`, `build_vrshell_v71ui.py`,
+  `add_manifest_permissions.py`, `patch_manifest_native_libs.py`, `build_v71_panel_ui.py`). Offline
+  checks: shim build OK (NDK 27.3; device shims were NDK 26.1), `build_vrshell_v71ui.py` output is
+  content-identical (manifest + classes*.dex) to the device-tested APK, staging mirror produces 19 files,
+  panel APK outputs match the device-tested manifests. `stage_oculus_v71.py` is not yet consumed by
+  `image/build_hzos_gsi.py`.

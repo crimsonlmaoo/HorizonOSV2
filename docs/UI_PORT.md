@@ -58,8 +58,9 @@ The first pass contains:
 - A local SDK-only build script at `ui/hzos-shell/build.py`; it creates a debug-signed APK in the
   ignored `ui/hzos-shell/build/` directory.
 
-The artwork and app code are HZOS-owned. The shell has no Meta API dependency and does not bundle
-stock APKs or extracted artwork.
+The app code and fallback artwork are HZOS-owned. The shell has no Meta API dependency and does
+not bundle stock APKs. Optional v71 artwork and sound resources are staged only from the ignored
+local extraction during the SDK build; see [Local v71 Shell assets](#local-v71-shell-assets).
 
 ## Inventory and extraction workflow
 
@@ -145,3 +146,34 @@ No device work is part of this base-code pass. After explicit authorization, the
    hardware-backed credential behavior; do not bypass those flows.
 
 No headset interaction or installation has been performed in this workstream.
+
+## Local v71 Shell assets
+
+HZOS Shell v0.2 can package a small, explicit selection of original Quest 2 v71 UI resources.
+The build script reads records from
+`artifacts/v71-ui/51203760112800150/manifest.json` and copies their staged files from its sibling
+`files/` tree into the ignored `ui/hzos-shell/build/generated-res/` directory. Set
+`HZOS_V71_UI_ROOT` to another extracted UI build directory containing `manifest.json` and `files/`
+to select another local source. The APK build does not modify the extraction or any tracked
+resource directory.
+
+| Shell use | v71 source |
+|---|---|
+| Calendar, Clock, Messaging, Phone tile icons | `system/framework/framework-res.apk` category drawables (`ic_perm_group_calendar`, `ic_perm_group_system_clock`, `ic_perm_group_messages`, `ic_perm_group_phone_calls`) |
+| Settings tile icon | `system_ext/priv-app/Settings/Settings.apk` launcher mipmap (`ic_launcher_settings`) |
+| Header glyph | `system_ext/priv-app/VrShell/VrShell.apk` asset (`assets/icons/meta_icon_foreground.png`) |
+| Focus / click / back / panel open | `product/media/audio/ui/Effect_Tick.ogg`, `KeypressStandard.ogg`, `KeypressDelete.ogg`, and `KeypressReturn.ogg` |
+
+The v71 framework permission glyphs are grayscale+alpha masks (max luminance 51/255) made to be
+tinted by the host UI, so the shell tints the four non-Settings tile icons (`0xFFDCE6FF`) before
+drawing them; untinted they render nearly black on the dark tiles. The Contacts tile keeps the
+installed app's icon because v71's `ic_contact_picture` is an opaque grayscale placeholder; it
+is not staged.
+
+Each selected PNG is staged as a `drawable-nodpi` resource and each OGG as a `raw` resource. A
+missing manifest or missing individual asset leaves the build usable: app tiles use Android's
+installed package icons, the optional header glyph is omitted, and absent sounds remain silent.
+UI feedback uses Android `SoundPool` with sonification audio attributes at low volume and checks
+the system stream mute state before playback. The build output contains these selected local
+resources but never the source APKs; generated staging files and the APK stay under the ignored
+`ui/hzos-shell/build/` directory.

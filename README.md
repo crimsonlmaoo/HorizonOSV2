@@ -159,17 +159,50 @@ the base-coding flow.
   apps are absent, the four v71 Oculus framework jars + shared-library XML and v71 sounds are
   installed. Evidence: [evidence/hzos-gsi-test2-boot.png](evidence/hzos-gsi-test2-boot.png),
   `docs/IMAGE_SURGERY.md`.
-- **v71 VrShell on the GSI:** raw OTA APK is missing its v2 signature block; after local
-  re-signing it installs. With the Oculus jars/permission XML in the GSI and
-  `ui/v71-port/patch_vrshell_manifest.py` adding `<uses-library
-  android:name="com.oculus.os.platform" android:required="false"/>` to the binary manifest,
-  `com.oculus.vrshell/.MainActivity` starts and the class loader loads
-  `/system_ext/framework/com.oculus.os.platform.jar` (no `NoClassDefFoundError`). It then
-  blocks retrying missing Oculus binder services `PreferencesService` and `vrfocus` and does not
-  draw; HZOS Shell v0.2 stays the visible home until Oculus system services/compositor (or
-  HorizonCompat equivalents) exist.
+- **HZOS Shell v71 icons/sounds:** `ui/hzos-shell/build.py` stages v71 PNG icons and the four
+  Quest UI sounds from the extracted v71 UI manifest at build time; the shell tints the v71
+  monochrome permission glyphs and keeps the real Settings launcher icon. The app grid also
+  adds a "Device setup" tile (Meta glyph icon) that launches the v71 SystemUX device-pairing
+  screen when that package is installed. Verified on-device (screenshots
+  `artifacts/device-tests/hzos-shell-v71tiles3.png`, `device-setup-via-tile.png`, ignored).
+- **First real v71 UI on the GSI:** the original v71 `LibraryPanelApp` Navigator bar
+  (`com.oculus.navigator.app.SystemBarActivity`) and `SystemUX` device pairing
+  (`com.oculus.panelapp.devicepairing.DevicePairingActivity`, showing the "Welcome to Xbox Cloud
+  Gaming (Beta)" onboarding) render as normal full-panel windows after re-signing with
+  `ui/v71-port/build_v71_panel_ui.py`. Required manifest edits: `uses-native-library
+  required=false` (else install is refused) and `<uses-library com.oculus.os.platform>` (else
+  `NoClassDefFoundError: com.oculus.os.VrAccountManager`). Verified on-device; evidence:
+  [evidence/v71-navigator-bar.png](evidence/v71-navigator-bar.png) and
+  [evidence/v71-systemux-xbox-onboarding.png](evidence/v71-systemux-xbox-onboarding.png).
+  Details in [docs/VRSHELL_RUNTIME.md](docs/VRSHELL_RUNTIME.md) section 4c / E1.
+- **v71 VrShell on the GSI (in progress):** raw OTA APK is missing its v2 signature block; after
+  local re-signing it installs. `ui/v71-port/build_vrshell_v71ui.py` now produces the tested
+  `VrShell-v71ui` system app: `zipalign -p` + debug signature, manifest `<uses-library
+  com.oculus.os.platform>` + declared normal `READ_FOCUS_STATE`, classes3-5 dex from
+  vros-framework / oculus-system-services / ocui, a single-dex merged platform+vros jar
+  (`hzos_platform_merged_single.jar`), a privapp allowlist, and five verified bytecode patches
+  for missing SpatialInputHostManager. `ShellApplication` Java init completes (Firebase,
+  SoLoader, PreferencesManager, notifications, ShellService) and both Oculus services are
+  contacted. The process then crashes in native `libshell.so` (`ShellAppBase::ShellAppBase`,
+  SIGSEGV at +0x6e610c) because `OsSdkLoader` cannot `dlopen("libossdk.oculus.so")` — the v71
+  OSSDK platform library is absent from the GSI. Root cause pinned from the tombstone and
+  logcat (`OSSDK module 'libossdk.oculus.so' not found`); the wider closure is mapped in
+  [docs/VRSHELL_RUNTIME.md](docs/VRSHELL_RUNTIME.md). HZOS Shell stays the visible home until
+  the Oculus runtime/compositor (or HorizonCompat equivalents) can actually draw.
+- **Oculus v71 native services run on the GSI:** `hzos_settingsserver` (publishes
+  `PreferencesService`) and `hzos_vrfocusserver` (publishes `vrfocus`) run as init services
+  from `hzos-oculus.rc` in `/system/system_ext/bin`, with an `LD_PRELOAD` shim restoring two
+  Android 12 symbols removed from Android 14 `libbinder`/`libaudioclient`, three stub libs, and
+  the v71 private library closure. Sources/tooling: `image/oculus_services/`
+  (`build_shims.py`, `stage_oculus_v71.py`), research in
+  [docs/OOCULUS_SERVICES.md](docs/OOCULUS_SERVICES.md). The staging tree is built offline but
+  `image/build_hzos_gsi.py` does not yet consume it (the live DSU image was staged directly).
+- **HZOS-built kernel + diagnostic GSI boot image:** `tools/device/build_hzos_kernel_gsi_boot.py`
+  packages the HZOS-built `Image` into the v137 diagnostic ramdisk
+  (`artifacts/boot/hzos-kernel-diagnostic-gsi.img`, SHA-256 `0ff6e971…72ddd`); offline
+  verified only — not yet booted on the headset. See [docs/KERNEL_BOOT.md](docs/KERNEL_BOOT.md).
 - **Not yet done:** HZOS AOSP system image build, booting the HZOS-built kernel together with a
-  working HZOS system image, real v71 UI/runtime integration (Oculus system services including
-  `PreferencesService`/`vrfocus`, permissions, compositor/runtime), wiring Quest sounds/icons
-  into a distributable HZOS UI, controllers/hand tracking bring-up, attestation/auth
+  working HZOS system image, full v71 VrShell bring-up (the `libossdk.oculus.so` VR/tracking/
+  compositor library closure and companion Oculus services), wiring the Oculus services staging
+  tree into `image/build_hzos_gsi.py`, controllers/hand tracking bring-up, attestation/auth
   validation, driver/HAL bring-up beyond the legacy v134 tracking base.

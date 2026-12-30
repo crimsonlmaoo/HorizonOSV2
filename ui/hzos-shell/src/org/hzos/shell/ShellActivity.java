@@ -1,10 +1,14 @@
 package org.hzos.shell;
 
 import android.app.Activity;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.media.SoundPool;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Canvas;
@@ -20,6 +24,7 @@ import android.provider.Settings;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.WebSettings;
@@ -37,8 +42,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * A clean-room, AOSP-only home shell for a dual-eye shared-panel VR display.
@@ -50,7 +57,7 @@ import java.util.Locale;
  */
 public final class ShellActivity extends Activity {
     private static final String TAG = "HzosShell";
-    private static final int MAX_APP_TILES = 8;
+    private static final int MAX_APP_TILES = 12;
     /** Global UI scale; the per-eye pane already halves the layout width. */
     private static final float UI_SCALE = 0.90f;
     private final Handler handler = new Handler();
@@ -60,6 +67,13 @@ public final class ShellActivity extends Activity {
     private final List<FrameLayout> panes = new ArrayList<>();
     private final List<View> activePanels = new ArrayList<>();
     private FrameLayout root;
+    private SoundPool soundPool;
+    private final Set<Integer> loadedSounds = new HashSet<>();
+    private int focusSound;
+    private int clickSound;
+    private int backSound;
+    private int panelOpenSound;
+    private long lastFocusSoundAt;
 
     private final Runnable clockTick = new Runnable() {
         @Override public void run() {
@@ -74,6 +88,7 @@ public final class ShellActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        initializeSounds();
         setImmersiveMode();
         setContentView(R.layout.activity_shell);
         root = findViewById(R.id.shell_root);
@@ -104,6 +119,7 @@ public final class ShellActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (soundPool != null) soundPool.autoResume();
         setImmersiveMode();
         handler.removeCallbacks(clockTick);
         handler.post(clockTick);
@@ -111,7 +127,74 @@ public final class ShellActivity extends Activity {
 
     @Override protected void onPause() {
         handler.removeCallbacks(clockTick);
+        if (soundPool != null) soundPool.autoPause();
         super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        if (soundPool != null) {
+            soundPool.release();
+            soundPool = null;
+        }
+        loadedSounds.clear();
+        super.onDestroy();
+    }
+
+    private void initializeSounds() {
+        focusSound = resourceId("hzos_ui_focus", "raw");
+        clickSound = resourceId("hzos_ui_click", "raw");
+        backSound = resourceId("hzos_ui_back", "raw");
+        panelOpenSound = resourceId("hzos_ui_panel_open", "raw");
+        if (focusSound == 0 && clickSound == 0 && backSound == 0 && panelOpenSound == 0) return;
+
+        AudioAttributes attributes = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+        soundPool = new SoundPool.Builder().setMaxStreams(3).setAudioAttributes(attributes).build();
+        soundPool.setOnLoadCompleteListener(new SoundPool.OnLoadCompleteListener() {
+            @Override public void onLoadComplete(SoundPool pool, int sampleId, int status) {
+                if (status == 0) loadedSounds.add(sampleId);
+                else Log.w(TAG, "v71 UI sound failed to load: " + sampleId + " status=" + status);
+            }
+        });
+        focusSound = loadSound(focusSound);
+        clickSound = loadSound(clickSound);
+        backSound = loadSound(backSound);
+        panelOpenSound = loadSound(panelOpenSound);
+    }
+
+    private int loadSound(int resourceId) {
+        if (resourceId == 0 || soundPool == null) return 0;
+        try {
+            return soundPool.load(this, resourceId, 1);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "v71 UI sound unavailable", error);
+            return 0;
+        }
+    }
+
+    private void playUiSound(int soundId) {
+        if (soundId == 0 || soundPool == null || !loadedSounds.contains(soundId)) return;
+        AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (audio == null || audio.getStreamVolume(AudioManager.STREAM_SYSTEM) <= 0
+                || audio.isStreamMute(AudioManager.STREAM_SYSTEM)) return;
+        try {
+            soundPool.play(soundId, 0.22f, 0.22f, 1, 0, 1.0f);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "v71 UI sound playback failed", error);
+        }
+    }
+
+    private void playFocusSound() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastFocusSoundAt < 100L) return;
+        lastFocusSoundAt = now;
+        playUiSound(focusSound);
+    }
+
+    private int resourceId(String name, String type) {
+        return getResources().getIdentifier(name, type, getPackageName());
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
@@ -137,6 +220,15 @@ public final class ShellActivity extends Activity {
 
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
+        int glyphId = resourceId("hzos_icon_quest_glyph", "drawable");
+        if (glyphId != 0) {
+            ImageView glyph = new ImageView(this);
+            glyph.setImageResource(glyphId);
+            glyph.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            LinearLayout.LayoutParams glyphLp = new LinearLayout.LayoutParams(dp(23), dp(23));
+            glyphLp.rightMargin = dp(8);
+            top.addView(glyph, glyphLp);
+        }
         TextView brand = text("HZOS  /  HOME", 13, 0xFFE5E9F3, true);
         brand.setLetterSpacing(0.12f);
         top.addView(brand, new LinearLayout.LayoutParams(0, dp(42), 1f));
@@ -221,6 +313,7 @@ public final class ShellActivity extends Activity {
                 return a.compareToIgnoreCase(b);
             }
         });
+        addSystemUxTile(apps);
         Log.i(TAG, "launcher apps=" + apps.size());
 
         final int columns = 4;
@@ -241,10 +334,14 @@ public final class ShellActivity extends Activity {
             tile.setClickable(true);
             tile.setFocusable(true);
             CharSequence label = info.loadLabel(getPackageManager());
+            if (info.activityInfo != null && "com.oculus.systemux".equals(info.activityInfo.packageName)) {
+                label = "Device setup";
+            }
             tile.setContentDescription("Launch " + label);
-            Drawable icon = info.loadIcon(getPackageManager());
+            Drawable icon = loadTileIcon(info, label);
             ImageView image = new ImageView(this);
             image.setImageDrawable(icon);
+            image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
             tile.addView(image, new LinearLayout.LayoutParams(dp(44), dp(44)));
             TextView name = text(String.valueOf(label), 13, 0xFFF4F6FC, true);
             name.setSingleLine(true);
@@ -254,7 +351,21 @@ public final class ShellActivity extends Activity {
             nameLp.topMargin = dp(6);
             tile.addView(name, nameLp);
             tile.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View view) { launch(info); }
+                @Override public void onClick(View view) {
+                    playUiSound(clickSound);
+                    launch(info);
+                }
+            });
+            tile.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                @Override public void onFocusChange(View view, boolean hasFocus) {
+                    if (hasFocus) playFocusSound();
+                }
+            });
+            tile.setOnHoverListener(new View.OnHoverListener() {
+                @Override public boolean onHover(View view, MotionEvent event) {
+                    if (event.getAction() == MotionEvent.ACTION_HOVER_ENTER) playFocusSound();
+                    return false;
+                }
             });
 
             LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, dp(96), 1f);
@@ -267,6 +378,69 @@ public final class ShellActivity extends Activity {
             empty.setPadding(dp(8), dp(14), dp(8), dp(14));
             grid.addView(empty, new LinearLayout.LayoutParams(-1, dp(52)));
         }
+    }
+
+    /** Surfaces the real v71 SystemUX device-pairing screen as a home tile when it is installed. */
+    private void addSystemUxTile(List<ResolveInfo> apps) {
+        ComponentName devicePairing = new ComponentName("com.oculus.systemux",
+                "com.oculus.panelapp.devicepairing.DevicePairingActivity");
+        try {
+            ActivityInfo activityInfo = getPackageManager().getActivityInfo(devicePairing, 0);
+            if (activityInfo == null) return;
+            for (ResolveInfo existing : apps) {
+                if (existing.activityInfo != null
+                        && devicePairing.getPackageName().equals(existing.activityInfo.packageName)
+                        && devicePairing.getClassName().equals(existing.activityInfo.name)) return;
+            }
+            ResolveInfo info = new ResolveInfo();
+            info.activityInfo = activityInfo;
+            apps.add(info);
+        } catch (PackageManager.NameNotFoundException | RuntimeException error) {
+            Log.i(TAG, "v71 SystemUX device setup tile unavailable: " + error);
+        }
+    }
+
+    private Drawable loadTileIcon(ResolveInfo info, CharSequence label) {
+        String text = String.valueOf(label).toLowerCase(Locale.ROOT);
+        String packageName = info.activityInfo == null ? "" : info.activityInfo.packageName.toLowerCase(Locale.ROOT);
+        if (packageName.equals("com.oculus.systemux")) {
+            // The SystemUX launcher icon is a near-black square that vanishes on the dark tile;
+            // use the staged v71 Meta glyph instead.
+            int glyphId = resourceId("hzos_icon_quest_glyph", "drawable");
+            if (glyphId != 0) {
+                try {
+                    return getDrawable(glyphId);
+                } catch (RuntimeException error) {
+                    Log.w(TAG, "v71 Meta glyph unavailable", error);
+                }
+            }
+        }
+        String key = null;
+        if (text.contains("calendar") || packageName.contains("calendar")) key = "calendar";
+        else if (text.contains("clock") || packageName.contains("clock")) key = "clock";
+        else if (text.contains("message") || text.contains("sms") || packageName.contains("messag")) key = "messaging";
+        else if (text.contains("phone") || text.contains("dialer") || packageName.contains("dialer")) key = "phone";
+        else if (text.contains("settings") || packageName.contains("settings")) key = "settings";
+        if (key != null) {
+            int customId = resourceId("hzos_icon_" + key, "drawable");
+            if (customId != 0) {
+                try {
+                    Drawable icon = getDrawable(customId);
+                    if (icon != null) {
+                        // v71 framework permission glyphs are grayscale+alpha masks meant to be tinted
+                        // by the host UI; the Settings launcher icon is already full color.
+                        if (!"settings".equals(key)) {
+                            icon = icon.mutate();
+                            icon.setTint(0xFFDCE6FF);
+                        }
+                        return icon;
+                    }
+                } catch (RuntimeException error) {
+                    Log.w(TAG, "v71 tile icon unavailable: " + key, error);
+                }
+            }
+        }
+        return info.loadIcon(getPackageManager());
     }
 
     private void launch(ResolveInfo info) {
@@ -379,6 +553,7 @@ public final class ShellActivity extends Activity {
     /** Shows one identical panel instance in each eye pane, or one on single-view displays. */
     private void showPanel(PanelFactory factory, int gravity, int width) {
         dismissPanel();
+        playUiSound(panelOpenSound);
         for (FrameLayout pane : panes) {
             final FrameLayout scrim = new FrameLayout(this);
             scrim.setBackgroundColor(0xB9000000);
@@ -402,6 +577,8 @@ public final class ShellActivity extends Activity {
     }
 
     private void dismissPanel() {
+        if (activePanels.isEmpty()) return;
+        playUiSound(backSound);
         for (View panel : activePanels) {
             if (panel.getParent() instanceof FrameLayout) ((FrameLayout) panel.getParent()).removeView(panel);
         }
@@ -427,7 +604,10 @@ public final class ShellActivity extends Activity {
         button.setMinimumHeight(0);
         button.setPadding(dp(10), 0, dp(10), 0);
         button.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) { action.run(); }
+            @Override public void onClick(View view) {
+                playUiSound(clickSound);
+                action.run();
+            }
         });
         return button;
     }
