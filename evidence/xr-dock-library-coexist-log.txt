@@ -1,0 +1,39 @@
+﻿v2.10 XR runtime + hosted v71 HZOS Shell dock/Library coexistence (device 2026-12-20 03:02-03:06)
+
+== dock HZOS XR shortcut tap while runtime running (hzxr.sh start, vrfocus shim) ==
+12-20 03:02:55.655 I/HzosShell( 8259): launching HZOS Flat XR with world=true
+12-20 03:02:55.673 I/ActivityTaskManager( 1692): START u0 {act=android.intent.action.MAIN flg=0x10000000 cmp=com.hzos.flatxr/.FlatXrActivity (has extras)} with LAUNCH_SINGLE_TASK from uid 10141 (BAL_ALLOW_ALLOWLISTED_COMPONENT) result code=0
+12-20 03:02:55.801 I/FlatXr  ( 8484): runtime library: /data/app/~~-RYYE2dO1b9AiCX6EpcG9A==/com.oculus.systemdriver-1fnlMur1g24ntDz8EeTErQ==/base.apk!/lib/arm64-v8a/libopenxr_forwardloader.so (world-locked LOCAL space)
+12-20 03:02:56.126 I/FlatXr  ( 8484): session state 1 (1 idle 2 ready 3 synchronized 4 visible 5 focused 6 stopping)
+12-20 03:02:56.126 I/FlatXr  ( 8484): session state 2 (1 idle 2 ready 3 synchronized 4 visible 5 focused 6 stopping)
+12-20 03:02:56.174 I/FlatXr  ( 8484): frame 0, shouldRender=1, xrEndFrame=0, quads=3
+12-20 03:02:56.174 I/FlatXr  ( 8484): head pose in LOCAL: result=0 flags=0xf pos=(0.393, -0.448, -0.165) quat=(-0.701, -0.046, -0.055, 0.710)
+12-20 03:02:56.175 I/FlatXr  ( 8484): session state 3 (1 idle 2 ready 3 synchronized 4 visible 5 focused 6 stopping)
+12-20 03:02:56.179 I/FlatXr  ( 8484): session state 4 (1 idle 2 ready 3 synchronized 4 visible 5 focused 6 stopping)
+12-20 03:02:56.179 I/FlatXr  ( 8484): session state 5 (1 idle 2 ready 3 synchronized 4 visible 5 focused 6 stopping)
+12-20 03:03:01.180 I/FlatXr  ( 8484): frame 300, shouldRender=1, xrEndFrame=0, quads=3
+12-20 03:03:01.180 I/FlatXr  ( 8484): head pose in LOCAL: result=0 flags=0xf pos=(0.393, -0.448, -0.165) quat=(-0.701, -0.046, -0.055, 0.710)
+12-20 03:03:06.192 I/FlatXr  ( 8484): frame 600, shouldRender=1, xrEndFrame=0, quads=3
+12-20 03:03:06.192 I/FlatXr  ( 8484): head pose in LOCAL: result=0 flags=0xf pos=(0.393, -0.448, -0.165) quat=(-0.701, -0.046, -0.055, 0.710)
+12-20 03:03:11.204 I/FlatXr  ( 8484): frame 900, shouldRender=1, xrEndFrame=0, quads=3
+12-20 03:03:11.204 I/FlatXr  ( 8484): head pose in LOCAL: result=0 flags=0xf pos=(0.393, -0.448, -0.165) quat=(-0.701, -0.046, -0.055, 0.710)
+
+== Library Applications tile HZOS Flat XR tap while runtime running (fresh hzxr stop/start) ==
+12-20 03:05:40.977 I/HzosShell( 8779): launching HZOS Flat XR with world=true
+12-20 03:05:40.997 I/ActivityTaskManager( 1692): START u0 {act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10000000 pkg=com.hzos.flatxr cmp=com.hzos.flatxr/.FlatXrActivity (has extras)} with LAUNCH_SINGLE_TASK from uid 10141 (BAL_ALLOW_ALLOWLISTED_COMPONENT) result code=0
+12-20 03:05:41.140 I/FlatXr  ( 9291): runtime library: /data/app/~~-RYYE2dO1b9AiCX6EpcG9A==/com.oculus.systemdriver-1fnlMur1g24ntDz8EeTErQ==/base.apk!/lib/arm64-v8a/libopenxr_forwardloader.so (world-locked LOCAL space)
+12-20 03:05:41.481 I/FlatXr  ( 9291): session state 1 (1 idle 2 ready 3 synchronized 4 visible 5 focused 6 stopping)
+12-20 03:05:41.481 I/FlatXr  ( 9291): session state 2 (1 idle 2 ready 3 synchronized 4 visible 5 focused 6 stopping)
+12-20 03:05:41.524 I/FlatXr  ( 9291): frame 0, shouldRender=1, xrEndFrame=0, quads=3
+12-20 03:05:41.524 I/FlatXr  ( 9291): head pose in LOCAL: result=0 flags=0xf pos=(0.040, -0.018, -0.023) quat=(-0.375, -0.738, -0.532, 0.179)
+12-20 03:05:41.525 I/FlatXr  ( 9291): session state 3 (1 idle 2 ready 3 synchronized 4 visible 5 focused 6 stopping)
+12-20 03:05:41.528 I/FlatXr  ( 9291): session state 4 (1 idle 2 ready 3 synchronized 4 visible 5 focused 6 stopping)
+12-20 03:05:41.528 I/FlatXr  ( 9291): session state 5 (1 idle 2 ready 3 synchronized 4 visible 5 focused 6 stopping)
+12-20 03:05:46.577 I/FlatXr  ( 9291): frame 300, shouldRender=1, xrEndFrame=0, quads=3
+12-20 03:05:46.577 I/FlatXr  ( 9291): head pose in LOCAL: result=0 flags=0xf pos=(0.033, -0.011, -0.026) quat=(-0.398, -0.745, -0.507, 0.171)
+12-20 03:05:51.589 I/FlatXr  ( 9291): frame 600, shouldRender=1, xrEndFrame=0, quads=3
+12-20 03:05:51.589 I/FlatXr  ( 9291): head pose in LOCAL: result=0 flags=0xf pos=(0.031, -0.014, -0.024) quat=(-0.383, -0.746, -0.518, 0.168)
+12-20 03:05:56.601 I/FlatXr  ( 9291): frame 900, shouldRender=1, xrEndFrame=0, quads=3
+12-20 03:05:56.601 I/FlatXr  ( 9291): head pose in LOCAL: result=0 flags=0xf pos=(0.242, -0.310, -0.068) quat=(-0.332, -0.348, -0.761, 0.436)
+12-20 03:06:01.613 I/FlatXr  ( 9291): frame 1200, shouldRender=1, xrEndFrame=0, quads=3
+12-20 03:06:01.613 I/FlatXr  ( 9291): head pose in LOCAL: result=0 flags=0xf pos=(0.370, -0.435, -0.111) quat=(-0.655, -0.267, -0.278, 0.650)

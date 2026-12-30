@@ -320,3 +320,20 @@ Note: `trackingservice` only produces positional 6DoF while the headset is worn/
 table it can fall back to `3DOF (PosTracked=0, OrientTracked=1)`. The FlatXr `flags=0x7` lines above were
 captured right after `hzxr.sh start` while the engine was still in 6DoF. Still open: hand tracking itself
 (`frequency_mode zero` in `dumpsys tracking`) and controllers (Bluetooth off, none paired).
+
+## Running together with the v71 HZOS Shell dock/Library: `hzxr_vrfocus_shim.so`
+
+`hzxr.sh start` swaps the v71 `PreferencesService` and `vrfocus` daemons for the v2.10 ones. The hosted
+v71 SystemUX dock and Library panel then crashed with `SecurityException` from v2.10
+`IVrFocusService.registerVrTopActivityListener` / `getImmersiveApp` (signature-level
+`horizonos.permission.*` checks the locally signed panels do not hold), so the dock disappeared whenever
+the XR runtime was up. `xr/shim/vrfocus.cpp` (`hzxr_vrfocus_shim.so`, built by `xr/stage.py` `libs`) is
+preloaded into `hzxr_vrfocusserver` by `hzxr.sh start`; it overrides
+`android::PermissionCache::checkCallingPermission(String16 const&, int32_t*, int32_t*)` and grants only
+the v71 UI packages (`com.oculus.systemux`, `com.oculus.panelapp.*`, `org.hzos.shell`, `com.hzos.*`,
+`org.hzos.*`); all other callers fall through to libbinder. Device-verified 2026-12-30: with the runtime
+running, HZOS Shell shows the real v71 Library Applications page and dock plus the **HZOS XR** pill, and
+both the pill and the Library `HZOS Flat XR` tile launch FlatXr world-locked (`flags=0xf`, moving pose,
+session focused, 0 failed remaps). The v71 panels' own `PreferencesService` calls still hit the renamed
+v71/v2.10 AIDL descriptor (`enforceInterface` warnings, caught exceptions); they do not stop the UI.
+See `docs/DOCK_XR_TRACKING.md` for the flow and evidence (`evidence/xr-dock-library-coexist-log.txt`).

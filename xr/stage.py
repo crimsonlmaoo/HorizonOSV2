@@ -216,6 +216,11 @@ def build_libs():
                    f"-Wl,--version-script={HERE / 'shim/xrshim.map'}", "-llog", "-Wl,--unresolved-symbols=ignore-all",
                    "-Wl,--no-as-needed", needed_stubs("libutils.so"), needed_stubs("libbinder.so"))
     compile_native([HERE / "shim/prefs.cpp"], tree / "lib64/hzxr_prefs.so", "-Wl,-soname,hzxr_prefs.so", "-llog", "-ldl")
+    # Preloaded into hzxr_vrfocusserver so the hosted v71 SystemUX/Library panels pass its caller
+    # permission checks while the v2.10 runtime is up (see xr/shim/vrfocus.cpp).
+    compile_native([HERE / "shim/vrfocus.cpp"], tree / "lib64/hzxr_vrfocus_shim.so",
+                   "-Wl,-soname,hzxr_vrfocus_shim.so", "-llog", "-ldl", "-Wl,--no-as-needed",
+                   needed_stubs("libbinder.so"))
     shim_exports = Elf(shim.read_bytes()).exports
     write(tree / "lib64" / FMQ, elfpatch.set_soname(images.read("system/system/lib64/libfmq.so"), FMQ))
     files[STOCK_OSNDK] = elfpatch.set_soname(files.pop("libosndk.lazy.so"), STOCK_OSNDK)

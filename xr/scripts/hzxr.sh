@@ -212,7 +212,10 @@ start)
         done
     fi
     spawn settingsserver env LD_PRELOAD=$SYSEXT/lib64/log.so:$SYSEXT/lib64/hzxr_prefs.so $SYSEXT/bin/hzxr_settingsserver; wait_service PreferencesService
-    spawn vrfocusserver $SYSEXT/bin/hzxr_vrfocusserver;                 wait_service vrfocus
+    # hzxr_vrfocus_shim.so lets the hosted v71 SystemUX dock and Library panel call v2.10 VrFocusService
+    # (registerVrTopActivityListener / getImmersiveApp) without the SecurityException that killed both
+    # processes while the v2.10 runtime was up. Only v71 UI packages are granted; others use libbinder.
+    spawn vrfocusserver env LD_PRELOAD=$SYSEXT/lib64/hzxr_vrfocus_shim.so $SYSEXT/bin/hzxr_vrfocusserver; wait_service vrfocus
     java_tool ipchelper RuntimeIpcHelper;                               wait_service runtimeipchelper
     # Stub for system_server's interoperable_volumetric_window (ClientMgr init waits on it forever on the GSI).
     # hzxr_memorybroker (early-boot) also registers this service natively so memorybroker::registerService() can

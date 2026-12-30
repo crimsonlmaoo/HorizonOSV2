@@ -100,3 +100,53 @@ leave `xrLocateSpace` flags at `0x0` even when the app and dock launch work. The
 the visual launch separately from 6DoF pose validation and continue using the existing XR bring-up
 logs for the MemoryBroker permission error. Hand-tracking state and a Settings shortcut are not
 surfaced by this change because their runtime behavior could not be verified offline.
+
+## Device verification (2026-12-30, parent, headset on GSI)
+
+Evidence: `evidence/hzos-dock-xr-shortcut.png` (dock + HZOS XR pill above it in both eye panes, real
+v71 Library Applications page open), `evidence/hzos-apps-flatxr-tile.png` (Applications scrolled to
+the `HZOS Flat XR` tile), `evidence/xr-dock-library-launch-log.txt`.
+
+Clean GSI boot (no XR runtime, v71 daemons from init), after installing the rebuilt Shell and
+hosted Library APKs and running the steps above:
+
+- Shell logs `HzosShell: launching HZOS Flat XR with world=true`, ActivityTaskManager starts
+  `com.hzos.flatxr/.FlatXrActivity (has extras)` and the app logs
+  `world-locked LOCAL space` - both when tapping the **HZOS XR** pill above the dock (tap at
+  `916 1735` on the 3664x1920 display) and when tapping the **HZOS Flat XR** label in the
+  Applications grid after one swipe up (tap at `485 1027`; the grid shows HZOS Flat XR, HZOS
+  Anytime host, SystemUX, Events, Settings, Files, Camera below the first two rows).
+- Without the runtime, FlatXr then waits on BrokerRPC (expected); the launch routing itself is
+  proven by the intent (`has extras`, `world=true`).
+
+Coexistence with the v2.10 XR runtime (needed for real use) exposed and fixed one more blocker:
+
+- `hzxr.sh start` replaces the v71 `PreferencesService` and `vrfocus` daemons with the v2.10
+  ones. The hosted v71 SystemUX dock and the v71 Library panel then died with
+  `SecurityException` in `IVrFocusService.registerVrTopActivityListener` / `getImmersiveApp`
+  (the v2.10 `vrfocusserver` guards them with signature-level `horizonos.permission.*` checks
+  the locally signed panels do not hold), so the dock vanished (`Navigator dock unavailable`).
+  `xr/shim/vrfocus.cpp` -> `hzxr_vrfocus_shim.so`, preloaded into `hzxr_vrfocusserver` by
+  `hzxr.sh start`, overrides `PermissionCache::checkCallingPermission(String16, int32*, int32*)`
+  and allows only the v71 UI packages (`com.oculus.systemux`, `com.oculus.panelapp.*`,
+  `org.hzos.shell`, `com.hzos.*`, `org.hzos.*`); every other caller goes to the real libbinder
+  function. (The v71 panels' own `PreferencesService` calls still log `enforceInterface` warnings
+  against the v2.10 service because the AIDL descriptor was renamed between releases; those
+  exceptions are caught by PreferencesManagerInternal and do not stop the dock/Library.)
+- With the shim, after `hzxr.sh start` (runtime `stock onCreate finished`) HZOS Shell renders the
+  real v71 Library Applications page and the dock with the **HZOS XR** pill in both eye panes
+  (`evidence/hzos-dock-library-with-runtime.png`), SystemUX and the Library panel stay alive, and
+  both launch routes start FlatXr in world mode: `HzosShell: launching HZOS Flat XR with
+  world=true`, `session state 5 (focused)`, `frame 0/300/600/900/1200 shouldRender=1
+  xrEndFrame=0`, `head pose in LOCAL: result=0 flags=0xf ...` with changing position and
+  quaternion while the headset is moved (the 6DoF MemoryBroker fix in `docs/XR_BRINGUP.md`), and
+  zero `failed to remap` lines. Library tile path evidence:
+  `evidence/hzos-apps-flatxr-tile-with-runtime.png` and
+  `evidence/xr-dock-library-coexist-log.txt`.
+
+Known limits after this round: after an XR session exits (`am force-stop com.hzos.flatxr`) the
+v2.10 runtime's fullscreen presentation window stays on the Android display as a black,
+touch-occluding window from uid 10185 until the runtime is restarted (`hzxr.sh stop; hzxr.sh
+start`), so a real return-to-Shell flow needs a runtime-side dismissal. Hand tracking and
+controllers are still disabled (see `docs/TRACKING_BRINGUP.md`); the HZOS XR pill launches the
+world-locked FlatXr test client, not a tracker status indicator.

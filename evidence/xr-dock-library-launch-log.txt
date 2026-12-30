@@ -1,0 +1,11 @@
+﻿HZOS Shell v71 dock HZOS XR shortcut + Library HZOS Flat XR tile launch (clean GSI boot, 2026-12-20/30 device clock)
+
+== dock HZOS XR shortcut tap (input tap 916 1735 on 3664x1920) ==
+12-20 02:45:42.140 I/HzosShell( 4183): launching HZOS Flat XR with world=true
+12-20 02:45:42.168 I/ActivityTaskManager( 1692): START u0 {act=android.intent.action.MAIN flg=0x10000000 cmp=com.hzos.flatxr/.FlatXrActivity (has extras)} with LAUNCH_SINGLE_TASK from uid 10141 (BAL_ALLOW_ALLOWLISTED_COMPONENT) result code=0
+12-20 02:45:42.296 I/FlatXr  ( 4911): runtime library: /data/app/~~-RYYE2dO1b9AiCX6EpcG9A==/com.oculus.systemdriver-1fnlMur1g24ntDz8EeTErQ==/base.apk!/lib/arm64-v8a/libopenxr_forwardloader.so (world-locked LOCAL space)
+12-20 02:45:42.451 I/ActivityTaskManager( 1692): Displayed com.hzos.flatxr/.FlatXrActivity for user 0: +301ms
+
+== Library Applications page HZOS Flat XR tile label tap (485 1027) ==
+12-20 02:46:40.089 I/HzosShell( 4183): launching HZOS Flat XR with world=true
+12-20 02:46:40.111 I/ActivityTaskManager( 1692): START u0 {act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10000000 pkg=com.hzos.flatxr cmp=com.hzos.flatxr/.FlatXrActivity (has extras)} with LAUNCH_SINGLE_TASK from uid 10141 (BAL_ALLOW_ALLOWLISTED_COMPONENT) result code=2
