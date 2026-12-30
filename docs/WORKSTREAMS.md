@@ -507,3 +507,10 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   nopreload (reboot needed), and made FlatXr call forwardloader xrInitializeLoaderKHR + enumerate extensions.
   Device result: xrCreateInstance/Session 0, session state 5, frame 1500 shouldRender=1 xrEndFrame=0, stereo test card
   visible in both eyes (evidence/xr-openxr-testcard.png). v71 daemons restored, display asleep.
+
+- 2026-12-30 (device round 6) - v71 Library Applications page (GPT-6 Luna xhigh agent + parent device test, ui/hzos-panel-host,
+  docs/APPS_PAGE.md): hosted Library now declares LocalLibraryProvider under com.oculus.ocms.library (classes3.dex) and rewrites
+  UnknownSourcesUtil's OCMS dedupe call; parent found AppConverter rejected the provider rows ("null entitlement hash") and added a
+  stable SHA-256 entitlement_hash per row. Device-verified: Applications page shows All (19) with installed apps in both eyes
+  (evidence/hzos-apps-page.png); tapping the HZOS Calculator tile launched org.hzos.apps.calculator via HZOS Shell
+  (evidence/hzos-apps-page-launched-calculator.png). New hosted Library SHA-256 45e3fbd2...

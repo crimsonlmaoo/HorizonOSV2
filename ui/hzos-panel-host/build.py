@@ -13,8 +13,10 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -56,11 +58,44 @@ TARGETS = {
 
 def patch_library(archive: zipfile.ZipFile) -> tuple[dict[str, bytes], list[str]]:
     dex = bytearray(archive.read("classes2.dex"))
-    notes = [host.skip_library_caller_check(dex)]
+    notes = [host.skip_library_caller_check(dex), host.skip_unknown_sources_ocms_dedupe(dex)]
     dex_patch.fix_dex_header(dex)
     params = host.enable_unknown_sources(archive.read(host.PARAMS_DEFAULTS))
     notes.append(f"{host.PARAMS_DEFAULTS}: {host.UNKNOWN_SOURCES_FLAG}=true")
     return {"classes2.dex": bytes(dex), host.PARAMS_DEFAULTS: params}, notes
+
+
+def build_local_library_provider(tools: pathlib.Path) -> bytes:
+    """Compile the small PackageManager-backed provider into an extra APK dex file."""
+    javac = shutil.which("javac")
+    if not javac:
+        raise host.PatchError("javac is required to compile the local Library provider")
+    platforms = sorted((find_sdk() / "platforms").glob("android-*/android.jar"))
+    if not platforms:
+        raise host.PatchError("Android SDK platform android.jar not found")
+    android_jar = platforms[-1]
+    source = HERE / "fallback-src" / "com" / "oculus" / "panelapp" / "library" / "hosted" / "LocalLibraryProvider.java"
+    if not source.is_file():
+        raise host.PatchError(f"missing local Library provider source: {source}")
+    with tempfile.TemporaryDirectory(prefix="hzos-library-provider-") as temporary:
+        work = pathlib.Path(temporary)
+        classes = work / "classes"
+        dex_dir = work / "dex"
+        classes.mkdir()
+        dex_dir.mkdir()
+        run([javac, "-encoding", "UTF-8", "-source", "8", "-target", "8", "-bootclasspath",
+             str(android_jar), "-d", str(classes), str(source)])
+        d8 = tools / ("d8.bat" if (tools / "d8.bat").exists() else "d8")
+        compiled_classes = sorted(str(path) for path in classes.rglob("*.class"))
+        if not compiled_classes:
+            raise host.PatchError("javac did not produce local Library provider classes")
+        run([str(d8), "--min-api", "30", "--lib", str(android_jar), "--output", str(dex_dir),
+             *compiled_classes],
+            batch=True)
+        compiled = dex_dir / "classes.dex"
+        if not compiled.is_file():
+            raise host.PatchError("D8 did not produce the local Library provider dex")
+        return compiled.read_bytes()
 
 
 def patch_settings(archive: zipfile.ZipFile, keep_vrdevice: bool,
@@ -86,6 +121,9 @@ def patch_manifest(name: str, data: bytes) -> tuple[bytes, list[str]]:
     notes = [f"uses-native-library required=false ({relaxed})",
              "uses-library com.oculus.os.platform required=false",
              f"android:permission={host.HOST_PERMISSION} on {len(TARGETS[name]['services'])} panel service(s)"]
+    if name == "library":
+        data = host.add_local_library_provider(data)
+        notes.append(f"local PackageManager Library provider at content://{host.LOCAL_LIBRARY_AUTHORITY}/apps")
     if name == "library" and (NAVBAR_PATCH / "patch_navbar_manifest.py").is_file():
         # Same package as the Navigator bar build: include its manifest edit so that one installed APK
         # serves both the hosted Library panel and SystemBarActivity.
@@ -96,11 +134,16 @@ def patch_manifest(name: str, data: bytes) -> tuple[bytes, list[str]]:
     return data, notes
 
 
-def verify_output(source: pathlib.Path, output: pathlib.Path, changed: set[str], tools: pathlib.Path,
-                  target: dict) -> int:
-    """Every other entry must be byte-identical and aapt2 must still parse the manifest."""
+def verify_output(source: pathlib.Path, output: pathlib.Path, changed: set[str], added: set[str],
+                  tools: pathlib.Path, target: dict) -> int:
+    """Verify source entries, the local provider dex and the rebuilt binary manifest."""
     with zipfile.ZipFile(source) as src, zipfile.ZipFile(output) as dst:
         names = [n for n in src.namelist() if not dex_patch._is_signature_entry(n)]
+        output_names = {n for n in dst.namelist() if not dex_patch._is_signature_entry(n)}
+        if output_names - set(names) != added:
+            raise host.PatchError(f"unexpected added entries: {sorted(output_names - set(names))}")
+        if set(names) - output_names:
+            raise host.PatchError(f"missing APK entries: {sorted(set(names) - output_names)}")
         for entry in names:
             if (src.read(entry) != dst.read(entry)) != (entry in changed):
                 raise host.PatchError(f"unexpected content for {entry}")
@@ -110,6 +153,10 @@ def verify_output(source: pathlib.Path, output: pathlib.Path, changed: set[str],
     if (f'package="{target["package"]}"' not in tree or '="com.oculus.os.platform"' not in tree
             or tree.count(f'="{host.HOST_PERMISSION}"') != len(target["services"])):
         raise host.PatchError("rebuilt manifest is missing an expected entry")
+    if target["package"] == "com.oculus.panelapp.library" and (
+            f'="{host.LOCAL_LIBRARY_PROVIDER}"' not in tree
+            or f'="{host.LOCAL_LIBRARY_AUTHORITY}"' not in tree):
+        raise host.PatchError("rebuilt Library manifest is missing the local OCMS provider")
     return len(names) - len(changed)
 
 
@@ -127,10 +174,12 @@ def build(name: str, keep_vrdevice: bool, keep_link: bool, keystore: pathlib.Pat
         else:
             overrides, notes = patch_settings(archive, keep_vrdevice, keep_link)
         overrides["AndroidManifest.xml"], manifest_notes = patch_manifest(name, archive.read("AndroidManifest.xml"))
+    additions = {"classes3.dex": build_local_library_provider(tools)} if name == "library" else {}
     OUTPUT.mkdir(parents=True, exist_ok=True)
     unsigned, aligned = OUTPUT / f"{name}-unsigned.apk", OUTPUT / f"{name}-aligned.apk"
     output = OUTPUT / target["output"]
-    dex_patch.rewrite_apk(source, unsigned, overrides, force_deflate={"AndroidManifest.xml"})
+    dex_patch.rewrite_apk(source, unsigned, overrides, additions,
+                          force_deflate={"AndroidManifest.xml"})
     suffix = ".exe" if (tools / "zipalign.exe").exists() else ""
     run([str(tools / f"zipalign{suffix}"), "-p", "-f", "4", str(unsigned), str(aligned)])
     signer = str(tools / ("apksigner.bat" if suffix else "apksigner"))
@@ -140,11 +189,12 @@ def build(name: str, keep_vrdevice: bool, keep_link: bool, keystore: pathlib.Pat
     run([signer, "verify", str(output)], batch=True)
     unsigned.unlink()
     aligned.unlink()
-    same = verify_output(source, output, set(overrides), tools, target)
+    same = verify_output(source, output, set(overrides), set(additions), tools, target)
     record = {"package": target["package"], "v71_build": V71_BUILD, "version_name": target["version"],
               "source": target["source"], "source_sha256": digest,
               "output": output.relative_to(REPO).as_posix(), "output_sha256": sha256(output),
-              "unchanged_entries": same, "changed_entries": sorted(overrides), "patches": manifest_notes + notes}
+              "unchanged_entries": same, "changed_entries": sorted(overrides),
+              "added_entries": sorted(additions), "patches": manifest_notes + notes}
     print(json.dumps(record, indent=2))
     return record
 

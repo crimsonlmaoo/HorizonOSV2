@@ -7,6 +7,7 @@ a headset. Tests skip when the ignored v71 extraction, a JDK, unicorn or pyelfto
 from __future__ import annotations
 
 import hashlib
+import json
 import pathlib
 import shutil
 import struct
@@ -241,6 +242,50 @@ class PatchTest(unittest.TestCase):
         self.assertTrue(patched.startswith(params))
         with self.assertRaises(host.PatchError):
             host.enable_unknown_sources(patched)
+
+    def test_library_apps_uses_local_provider_and_unknown_sources_keeps_pm_scan(self):
+        with zipfile.ZipFile(source_apk("library")) as archive:
+            dex = bytearray(archive.read("classes2.dex"))
+            manifest = archive.read("AndroidManifest.xml")
+        original = host.dex_patch.Dex(bytes(dex))
+        library_api = host._method_index(
+            original, "Lcom/oculus/vrshell/util/library/LibraryApiUtil;", "getApplicationsBlocking",
+            "(Landroid/content/Context;)Ljava/util/List;")
+        unknown_source_caller = (
+            "Lcom/oculus/vrshell/util/unknownsources/UnknownSourcesUtil$Companion;",
+            "getUnknownSources", "(Landroid/content/Context;)Ljava/util/ArrayList;")
+        self.assertEqual(len(host._invoke_sites(original, unknown_source_caller, library_api)), 1)
+        original_site = host._invoke_sites(original, unknown_source_caller, library_api)[0][0]
+
+        note = host.skip_unknown_sources_ocms_dedupe(dex)
+        self.assertIn("PackageManager", note)
+        changed_offsets = [i for i, (before, after) in enumerate(zip(original.data, dex)) if before != after]
+        self.assertTrue(changed_offsets)
+        self.assertTrue(all(original_site <= offset < original_site + 6 for offset in changed_offsets))
+        patched = host.dex_patch.Dex(bytes(dex))
+        empty_list = host._method_index(patched, "Ljava/util/Collections;", "emptyList", "()Ljava/util/List;")
+        self.assertEqual(host._invoke_sites(patched, unknown_source_caller, library_api), [])
+        self.assertEqual(len(host._invoke_sites(patched, unknown_source_caller, empty_list)), 1)
+        with self.assertRaises(host.PatchError):
+            host.skip_unknown_sources_ocms_dedupe(dex)
+
+        hosted_manifest, _ = build.patch_manifest("library", manifest)
+        strings, _pool_size = host.axml.parse_string_pool(hosted_manifest, 8)
+        self.assertIn(host.LOCAL_LIBRARY_PROVIDER, strings)
+        self.assertIn(host.LOCAL_LIBRARY_AUTHORITY, strings)
+
+    def test_local_provider_dex_is_built_as_a_new_entry(self):
+        output = REPO / "artifacts" / "hzos-panel-host" / "LibraryPanelApp-v71-hosted.apk"
+        manifest_path = REPO / "artifacts" / "hzos-panel-host" / "build-manifest.json"
+        self.assertTrue(output.is_file(), "build the hosted Library before running panel-host tests")
+        record = json.loads(manifest_path.read_text(encoding="utf-8"))["library"]
+        self.assertEqual(record["source_sha256"], build.TARGETS["library"]["sha256"])
+        self.assertEqual(record["added_entries"], ["classes3.dex"])
+        with zipfile.ZipFile(output) as archive:
+            provider = host.dex_patch.Dex(archive.read("classes3.dex"))
+            classes = provider.class_names()
+            self.assertIn("Lcom/oculus/panelapp/library/hosted/LocalLibraryProvider;", classes)
+            self.assertIn("Lcom/oculus/panelapp/library/hosted/LocalLibraryProvider$1;", classes)
 
     def test_settings_patches_apply_once(self):
         with zipfile.ZipFile(source_apk("settings")) as archive:

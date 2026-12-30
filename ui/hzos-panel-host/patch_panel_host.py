@@ -254,6 +254,150 @@ def enable_unknown_sources(params: bytes) -> bytes:
     return (text + UNKNOWN_SOURCES_FLAG + "=true\n").encode("ascii")
 
 
+LOCAL_LIBRARY_PROVIDER = "com.oculus.panelapp.library.hosted.LocalLibraryProvider"
+LOCAL_LIBRARY_AUTHORITY = "com.oculus.ocms.library"
+
+
+def add_local_library_provider(manifest: bytes) -> bytes:
+    """Install the local PackageManager-backed OCMS compatibility provider."""
+    strings, pool_size = axml.parse_string_pool(manifest, 8)
+    resmap = 8 + pool_size
+    _kind, header, map_size = struct.unpack_from("<HHI", manifest, resmap)
+    if _kind != 0x0180 or header != 8:
+        raise PatchError("Library manifest has no standard resource map")
+    ids = struct.unpack_from(f"<{(map_size - header) // 4}I", manifest, resmap + header)
+    try:
+        name_index = strings.index("name")
+        authorities_index = strings.index("authorities")
+        exported_index = strings.index("exported")
+        provider_index = strings.index("provider")
+        namespace_index = strings.index(axml.ANDROID_NS_URI)
+    except ValueError as error:
+        raise PatchError("Library manifest is missing provider attributes") from error
+    expected = {"name": 0x01010003, "authorities": 0x01010018, "exported": 0x01010010}
+    for name, resource_id in expected.items():
+        index = strings.index(name)
+        if index >= len(ids) or ids[index] != resource_id:
+            raise PatchError(f"unexpected android:{name} resource id in Library manifest")
+
+    def add(value: str) -> int:
+        if value in strings:
+            return strings.index(value)
+        strings.append(value)
+        return len(strings) - 1
+
+    class_index = add(LOCAL_LIBRARY_PROVIDER)
+    authority_value = add(LOCAL_LIBRARY_AUTHORITY)
+    false_value = add("false")
+    pool = axml.build_pool(strings)
+    nodes = bytearray(manifest[resmap + map_size:])
+    pos = 0
+    application_start = None
+    while pos < len(nodes):
+        chunk_type, _chunk_header, chunk_size = struct.unpack_from("<HHI", nodes, pos)
+        if chunk_type == 0x0102 and strings[struct.unpack_from("<I", nodes, pos + 20)[0]] == "application":
+            application_start = pos
+            break
+        pos += chunk_size
+    if application_start is None:
+        raise PatchError("Library manifest has no <application> element")
+    app_size = struct.unpack_from("<I", nodes, application_start + 4)[0]
+    app_line = struct.unpack_from("<I", nodes, application_start + 8)[0]
+    body = struct.pack("<IIHHHHHH", 0xFFFFFFFF, provider_index, 20, 20, 3, 0, 0, 0)
+    body += axml.make_attr(namespace_index, name_index, class_index, 0x03, class_index)
+    body += axml.make_attr(namespace_index, authorities_index, authority_value, 0x03, authority_value)
+    body += axml.make_attr(namespace_index, exported_index, false_value, 0x12, 0)
+    start = struct.pack("<HHIII", 0x0102, 16, 16 + len(body), app_line, 0xFFFFFFFF) + body
+    end = struct.pack("<HHIIIII", 0x0103, 16, 24, app_line, 0xFFFFFFFF, 0xFFFFFFFF, provider_index)
+    at = application_start + app_size
+    updated_nodes = bytes(nodes[:at]) + start + end + bytes(nodes[at:])
+    out = struct.pack("<HHI", 0x0003, 8, 8 + len(pool) + map_size + len(updated_nodes))
+    return out + pool + manifest[resmap:resmap + map_size] + updated_nodes
+
+
+def _method_index(dex: dex_patch.Dex, owner: str, name: str, proto: str) -> int:
+    method_count = struct.unpack_from("<I", dex.data, 88)[0]
+    hits = []
+    for index in range(method_count):
+        cls, method_name, result, params = dex.method(index)
+        if cls == owner and method_name == name and "(" + "".join(params) + ")" + result == proto:
+            hits.append(index)
+    if len(hits) != 1:
+        raise PatchError(f"expected one DEX method ref {owner}->{name}{proto}, found {len(hits)}")
+    return hits[0]
+
+
+def _instruction_width(units: tuple[int, ...], pc: int) -> int:
+    unit = units[pc]
+    opcode = unit & 0xFF
+    if opcode == 0x00:
+        if unit == 0x0100:
+            return 4 + 2 * units[pc + 1]
+        if unit == 0x0200:
+            return 2 + 4 * units[pc + 1]
+        if unit == 0x0300:
+            element_width = units[pc + 1]
+            element_count = units[pc + 2] | units[pc + 3] << 16
+            return 4 + (element_width * element_count + 1) // 2
+        return 1
+    if opcode in (0x02, 0x05, 0x08, 0x13, 0x15, 0x16, 0x1A, 0x1C, 0x1F, 0x20,
+                  0x22, 0x23, 0x29, 0x2D, 0x2E, 0x2F, 0x30, 0x31,
+                  *range(0x32, 0x3E), *range(0x44, 0x6E), *range(0x90, 0xB0),
+                  *range(0xD0, 0xE3), 0xFE, 0xFF):
+        return 2
+    if opcode in (0x03, 0x06, 0x09, 0x14, 0x17, 0x1B, 0x24, 0x25, 0x26, 0x2A, 0x2B, 0x2C,
+                  *range(0x6E, 0x73), *range(0x74, 0x79), 0xFC, 0xFD):
+        return 3
+    if opcode in (0x18,):
+        return 5
+    if opcode in (0xFA, 0xFB):
+        return 4
+    return 1
+
+
+def _invoke_sites(dex: dex_patch.Dex, caller: tuple[str, str, str], target_index: int) -> list[tuple[int, int]]:
+    owner, name, proto = caller
+    methods = dex.find_methods(owner, name, proto)
+    if len(methods) != 1 or not methods[0][3]:
+        raise PatchError(f"expected one code body for {owner}->{name}{proto}")
+    code_off = methods[0][3]
+    count = struct.unpack_from("<I", dex.data, code_off + 12)[0]
+    units = struct.unpack_from(f"<{count}H", dex.data, code_off + 16)
+    found = []
+    pc = 0
+    while pc < count:
+        opcode = units[pc] & 0xFF
+        if opcode in (0x71, 0x77) and units[pc + 1] == target_index:
+            found.append((code_off + 16 + pc * 2, opcode))
+        pc += _instruction_width(units, pc)
+    return found
+
+
+def skip_unknown_sources_ocms_dedupe(blob: bytearray) -> str:
+    """Keep Unknown Sources on PackageManager while Apps uses the local OCMS fallback."""
+    dex = dex_patch.Dex(bytes(blob))
+    caller = ("Lcom/oculus/vrshell/util/unknownsources/UnknownSourcesUtil$Companion;",
+              "getUnknownSources", "(Landroid/content/Context;)Ljava/util/ArrayList;")
+    original = _method_index(dex, "Lcom/oculus/vrshell/util/library/LibraryApiUtil;",
+                             "getApplicationsBlocking", "(Landroid/content/Context;)Ljava/util/List;")
+    replacement = _method_index(dex, "Ljava/util/Collections;", "emptyList", "()Ljava/util/List;")
+    sites = _invoke_sites(dex, caller, original)
+    if len(sites) != 1:
+        raise PatchError(f"expected one OCMS list lookup in UnknownSourcesUtil, found {len(sites)}")
+    at, opcode = sites[0]
+    if opcode == 0x71:
+        registers = (struct.unpack_from("<H", blob, at)[0] >> 12) & 0x0F
+        if registers != 1:
+            raise PatchError("UnknownSourcesUtil's OCMS query has an unexpected argument count")
+        struct.pack_into("<HHH", blob, at, 0x0071, replacement, 0)
+    else:
+        registers = (struct.unpack_from("<H", blob, at)[0] >> 8) & 0xFF
+        if registers != 1:
+            raise PatchError("UnknownSourcesUtil's OCMS range query has an unexpected argument count")
+        struct.pack_into("<HHH", blob, at, 0x0077, replacement, 0)
+    return "UnknownSourcesUtil: preserve PackageManager results with local OCMS fallback"
+
+
 def require_host_permission(manifest: bytes, services: tuple[str, ...]) -> bytes:
     """Set android:permission=HOST_PERMISSION on the named <service> elements."""
     strings, pool_size = axml.parse_string_pool(manifest, 8)
