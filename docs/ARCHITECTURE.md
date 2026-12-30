@@ -243,9 +243,11 @@ Key architecture decisions to validate in later phases (recorded as open questio
   **Cmdline limit is 511 bytes** (the boot ID starts at offset 576), not 1088 as in the legacy brief;
   images use 386 bytes and reject bootloader-owned keys.
 - **Kernel module constraint from drivers workstream:** 27 stock vendor `.ko` files require exact
-  vermagic `4.19.325-cip132-st16-g023a62479ec4` and matching symbol CRCs. `kernel/configs/hzos.config`
-  currently sets `LOCALVERSION="-hzos"`; merge `drivers/hzos-drivers.config` (which restores the stock
-  suffix) after it before staging stock modules, then run `kernel/scripts/check_modules.py`.
+  vermagic `4.19.325-cip132-st16-g023a62479ec4` and matching symbol CRCs. Parent integration changed
+  `kernel/configs/hzos.config` to pin `CONFIG_LOCALVERSION="-cip132-st16-g023a62479ec4"` with
+  `LOCALVERSION_AUTO` off (same values as `drivers/hzos-drivers.config`, which can also be merged
+  after it). Before staging stock modules, verify the resolved release and run
+  `kernel/scripts/check_config.py kmi` + `kernel/scripts/check_modules.py` against the built tree.
 - **Interfaces:** outputs kernel `Image`, `dtbs/*.dtb`, optional `dtbo.img`, boot image in
   `artifacts/`; boot shim settings via files; no dependency on device presence for offline checks.
 

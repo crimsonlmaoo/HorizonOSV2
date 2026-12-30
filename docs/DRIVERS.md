@@ -94,11 +94,12 @@ Hollywood camera/tracking/charging/BT options, and important built-in boot/displ
 `cdc_subset.ko` maps to `CONFIG_USB_NET_CDC_SUBSET_ENABLE=m` in the source Kbuild, which is not
 spelled out in the stock Kona defconfig text but is present in the shipped module set.
 
-The current `kernel/configs/hzos.config` sets `CONFIG_LOCALVERSION="-hzos"`. That produces a
-different module vermagic from the 27 stock modules and is expected to make them reject insertion.
-The proposed overlay explicitly restores the observed stock suffix and disables automatic SCM
-suffixing. Merge it **after** `kernel/configs/hzos.config`, then require the resolved kernel release
-and every module's vermagic to equal the value above. If the kernel release cannot be made exact,
+At inventory time `kernel/configs/hzos.config` set `CONFIG_LOCALVERSION="-hzos"`, which would
+produce a different module vermagic from the 27 stock modules. Parent integration has since pinned
+`kernel/configs/hzos.config` to the observed stock suffix `-cip132-st16-g023a62479ec4` with
+`LOCALVERSION_AUTO` disabled (the same values as `drivers/hzos-drivers.config`). That overlay can
+still be merged after it as a guard; always require the resolved kernel release and every module's
+vermagic to equal the value above. If the kernel release cannot be made exact,
 do not stage the stock modules; rebuild the matching modules from the exact source instead.
 
 The textual defconfig comparison in the JSON is not a resolved Kconfig result: values omitted from

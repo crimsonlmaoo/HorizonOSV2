@@ -186,6 +186,11 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   must be integrated into the HZOS system image with Oculus system services/runtime, not
   side-loaded. Details in `docs/V71_UI_EXTRACTION.md`.
 
+- 2026-12-30 — Resolved driver/kernel-config conflict: `kernel/configs/hzos.config` now pins
+  `CONFIG_LOCALVERSION="-cip132-st16-g023a62479ec4"` and disables `LOCALVERSION_AUTO` (matching
+  `drivers/hzos-drivers.config` and the 27 stock vendor modules' vermagic). `docs/KERNEL_BOOT.md`,
+  `docs/ARCHITECTURE.md`, `docs/DRIVERS.md` updated; `hzos.py validate` still passes.
+
 ## Integration contract
 
 - **No overlapping writes.** If a child needs a change in another workstream's path, it documents

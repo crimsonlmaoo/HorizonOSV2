@@ -35,7 +35,7 @@ from AOSP and are not used for this device.
 
 | Change | Reason |
 |---|---|
-| `LOCALVERSION="-hzos"` | Tell the kernels apart in `uname -r` |
+| `LOCALVERSION="-cip132-st16-g023a62479ec4"`, `LOCALVERSION_AUTO` off | Keeps the exact stock release suffix required by the 27 prebuilt vendor modules (`wlan.ko`, audio `*_dlkm.ko`, ...). A custom suffix such as `-hzos` breaks module loading until all modules are rebuilt in-tree. |
 | BBR, `sch_fq`, `sch_fq_codel` | Available for wireless streaming experiments. CUBIC stays the default. |
 
 The remaining lines pin stock values, so that a source update cannot drop them unnoticed. Scheduler, thermal
