@@ -1,0 +1,206 @@
+#!/system/bin/sh
+# HZOS XR bring-up control. Run as root from /data/local/tmp/hzxr. See docs/XR_BRINGUP.md.
+#   flat [scale=0.36 shift=0 y=0]   head-locked flat desktop, no XR runtime needed
+#   flat-stop
+#   install     copy the staged libraries into the writable GSI system_ext (then: restart)
+#   restart     restart Android without leaving the GSI
+#   uninstall   remove exactly those files
+#   check       is every prerequisite in place?
+#   start       swap in the v2.10 daemons and start the runtime service
+#   client [desktop]   start the OpenXR client
+#   status      processes, binder names, compositor layers
+#   stop        stop the XR side and restore the v71 daemons
+#   apex        optional: mount the stock com.meta.xr payload at /apex/com.meta.xr
+HERE=/data/local/tmp/hzxr
+SYSEXT=/system/system_ext
+RUNTIME=com.oculus.systemdriver
+SERVICE=$RUNTIME/com.oculus.vrruntimeservice.VrRuntimeService
+LIST=$HERE/installed.txt
+JAR=$HERE/tools/hzos-xr-tools.jar
+
+[ "$(id -u)" = 0 ] || { echo "run as root (adb root)"; exit 1; }
+
+running() { [ -f "$HERE/$1.pid" ] && kill -0 "$(cat "$HERE/$1.pid")" 2>/dev/null; }
+
+spawn() { # name command...
+    name=$1; shift
+    running "$name" && { echo "$name already running"; return; }
+    nohup "$@" >"$HERE/$name.log" 2>&1 </dev/null &
+    echo $! >"$HERE/$name.pid"
+    echo "$name pid $!"
+}
+
+halt() {
+    running "$1" && kill "$(cat "$HERE/$1.pid")"
+    rm -f "$HERE/$1.pid"
+}
+
+java_tool() { # name class args...
+    name=$1; class=$2; shift 2
+    spawn "$name" env CLASSPATH="$JAR" app_process /system/bin "$class" "$@"
+}
+
+wait_service() {
+    i=0
+    while [ $i -lt 10 ]; do
+        service check "$1" | grep -q ': found' && { echo "  $1: found"; return 0; }
+        sleep 1; i=$((i + 1))
+    done
+    echo "  $1: MISSING"
+    return 1
+}
+
+writable() { # system_ext can be a mount of its own
+    mount -o remount,rw / 2>/dev/null
+    mount -o remount,rw $SYSEXT 2>/dev/null
+}
+
+quest_model() {
+    [ "$(getprop ro.product.model)" = "Quest 2" ] && return
+    chmod 0755 "$HERE/tools/setro"
+    "$HERE/tools/setro" ro.product.model "Quest 2" && echo "ro.product.model is now '$(getprop ro.product.model)' until reboot"
+}
+
+case "$1" in
+flat)
+    shift
+    java_tool flat FlatStereo "$@"
+    sleep 2; cat "$HERE/flat.log"
+    ;;
+flat-stop) halt flat ;;
+
+install)
+    writable
+    touch $SYSEXT/.hzxr 2>/dev/null || { echo "system_ext is not writable"; exit 1; }
+    rm -f $SYSEXT/.hzxr
+    need=$(du -sk "$HERE/system_ext" | cut -f1)
+    free=$(df -k $SYSEXT | tail -1 | awk '{print $4}')
+    [ "$free" -gt "$((need + 4096))" ] || { echo "need ${need}K, only ${free}K free"; exit 1; }
+    [ -f "$LIST" ] || : >"$LIST"
+    copy() { # source target mode
+        # Never replace something this script did not put there.
+        if [ -e "$2" ] && ! grep -qx "$2" "$LIST"; then echo "kept existing $2"; return; fi
+        mkdir -p "$(dirname "$2")"
+        cp "$1" "$2" && chmod "$3" "$2" && chown 0:0 "$2" || { echo "copy failed: $2"; exit 1; }
+        grep -qx "$2" "$LIST" || echo "$2" >>"$LIST"
+    }
+    (cd "$HERE/system_ext" && find . -type f) | sed 's|^\./||' >"$HERE/files.txt"
+    while read -r file; do
+        mode=0644; case "$file" in bin/*) mode=0755 ;; esac
+        copy "$HERE/system_ext/$file" "$SYSEXT/$file" $mode
+    done <"$HERE/files.txt"
+    for file in "$HERE"/system_etc/*; do copy "$file" "/system/etc/$(basename "$file")" 0644; done
+    sync
+    echo "installed $(wc -l <"$LIST") files; now run '$0 restart' so zygote reads public.libraries-*.txt"
+    ;;
+restart)
+    quest_model # before zygote, which caches Build.MODEL
+    stop; sleep 2; start
+    # apexd is a disabled one-shot in the v137 boot image; without it system_server blocks on apexservice.
+    start apexd
+    i=0
+    while [ $i -lt 90 ] && ! service check package | grep -q ': found'; do sleep 2; i=$((i + 1)); done
+    wait_service apexservice; wait_service package
+    ;;
+uninstall)
+    [ -f "$LIST" ] || { echo "nothing installed"; exit 0; }
+    writable
+    while read -r file; do rm -f "$file"; done <"$LIST"
+    rm -f "$LIST"; sync
+    echo "removed; now run '$0 restart'"
+    ;;
+
+check)
+    for file in $SYSEXT/lib64/libossdk.oculus.so $SYSEXT/lib64/libosndk.lazy.so $SYSEXT/lib64/log.so \
+        $SYSEXT/bin/hzxr_runtimeipcbroker $SYSEXT/etc/public.libraries-oculus.txt; do
+        [ -f $file ] && echo "ok       $file" || echo "MISSING  $file"
+    done
+    [ -d /system_ext/lib64 ] && [ -f /system_ext/lib64/libosndk.lazy.so ] && echo "ok       /system_ext resolves" \
+        || echo "MISSING  /system_ext/lib64/libosndk.lazy.so (libossdk opens it by this path)"
+    for package in com.hzos.xr.permissions $RUNTIME com.hzos.flatxr; do
+        pm path $package >/dev/null 2>&1 && echo "ok       $package" || echo "MISSING  $package"
+    done
+    model=$(getprop ro.product.model)
+    [ "$model" = "Quest 2" ] && echo "ok       ro.product.model" || echo "WARNING  ro.product.model is '$model'; the runtime expects 'Quest 2'"
+    dumpsys package $RUNTIME | grep -E 'ACCESS_SURFACE_FLINGER|READ_SETTINGS' | sort -u
+    getprop init.svc.vendor.oculus.sensors-hal-1-0; pidof trackingservice || echo "trackingservice is not running"
+    ;;
+
+start)
+    # Meta composes through its own composer service unless this is set; the GSI only has SurfaceFlinger.
+    setprop persist.oculus.strata.disable true
+    # Stock value; the runtime and the framework classes in VrDriver gate features on it. It can only be set
+    # while unset, lasts until reboot, and is why v71 apps should not be tested in the same boot.
+    [ -n "$HZXR_KEEP_VERSION" ] || [ -n "$(getprop ro.vros.build.version)" ] || setprop ro.vros.build.version 210
+    quest_model
+    stop hzos_vrfocusserver; stop hzos_settingsserver
+    # The v71 daemon owns /data/oculus/preferences; give the v2.10 one its own database.
+    if [ ! -f /data/oculus/.hzxr ]; then
+        [ -d /data/oculus/preferences ] && cp -a /data/oculus/preferences /data/oculus/preferences.v71
+        mkdir -p /data/oculus/preferences/db /data/oculus/settings
+        touch /data/oculus/.hzxr
+    fi
+    # The v2.10 preferences daemon checks PermissionCache::checkCallingPermission; preload our
+    # shim so it recognises the named runtime process (com.oculus.vrruntimeservice) as
+    # com.oculus.systemdriver instead of denying READ_SETTINGS.
+    spawn settingsserver env LD_PRELOAD=$SYSEXT/lib64/log.so $SYSEXT/bin/hzxr_settingsserver; wait_service PreferencesService
+    spawn vrfocusserver $SYSEXT/bin/hzxr_vrfocusserver;                 wait_service vrfocus
+    java_tool ipchelper RuntimeIpcHelper;                               wait_service runtimeipchelper
+    spawn vrdevice $SYSEXT/bin/hzxr_vrdevicemanagerserver;              wait_service vrdevice
+    spawn runtimeipcbroker $SYSEXT/bin/hzxr_runtimeipcbroker
+    wait_service oculus.internal.IRuntimeIpcBroker/default || { tail -5 "$HERE/runtimeipcbroker.log"; exit 1; }
+    dumpsys deviceidle whitelist +$RUNTIME >/dev/null
+    # NOTE: starting through FlatXr's background receiver (StartRuntimeReceiver) would get the
+    # 200 s background service timeout instead of the 20 s foreground timeout, but Android refuses
+    # startService from the receiver ("Not allowed to start service ... not exported from uid 10185").
+    # With hide_error_dialogs=1 the 20 s ANR no longer kills the service before nativeInit finishes.
+    am start-service -n $SERVICE
+    sleep 5
+    exec sh "$0" status
+    ;;
+
+client)
+    dumpsys deviceidle whitelist +com.hzos.flatxr >/dev/null
+    am force-stop com.hzos.flatxr
+    if [ "$2" = desktop ]; then
+        am start -n com.hzos.flatxr/.FlatXrActivity --ez desktop true
+        echo "the display id is in the FlatXr lines below; then: am start --display ID -n <package/activity>"
+    else
+        am start -n com.hzos.flatxr/.FlatXrActivity
+    fi
+    sleep 5
+    logcat -d -s FlatXr | tail -25
+    ;;
+
+status)
+    for name in settingsserver vrfocusserver ipchelper vrdevice runtimeipcbroker; do
+        running $name && echo "up    $name" || { echo "DOWN  $name"; tail -2 "$HERE/$name.log" 2>/dev/null; }
+    done
+    pid=$(pidof com.oculus.vrruntimeservice)
+    echo "com.oculus.vrruntimeservice pid: ${pid:-none}"
+    service list | grep -iE 'PreferencesService|vrfocus|vrdevice|runtimeipc|tracking'
+    echo "layers:"; dumpsys SurfaceFlinger --list | grep -iE 'vr_compositor|hzos_flat' || echo "  no vr_compositor layer"
+    logcat -d -s HzosXrSurface HzosXrShim OsSdk RuntimeIpcManager RuntimeIpcBroker VrRuntimeService | tail -30
+    ;;
+
+stop)
+    am force-stop com.hzos.flatxr; am stop-service -n $SERVICE >/dev/null 2>&1; am force-stop $RUNTIME
+    for name in runtimeipcbroker vrdevice ipchelper vrfocusserver settingsserver; do halt $name; done
+    if [ -d /data/oculus/preferences.v71 ]; then
+        rm -rf /data/oculus/preferences.v210; mv /data/oculus/preferences /data/oculus/preferences.v210
+        mv /data/oculus/preferences.v71 /data/oculus/preferences
+    fi
+    rm -f /data/oculus/.hzxr
+    start hzos_settingsserver; start hzos_vrfocusserver
+    ;;
+
+apex)
+    # Read-only loop mount of the payload inside the stock file; /odm itself is not touched.
+    mountpoint -q /apex/com.meta.xr && { echo "already mounted"; exit 0; }
+    unzip -o -q /odm/apex/com.meta.xr.apex apex_payload.img -d "$HERE" || exit 1
+    mkdir -p /apex/com.meta.xr
+    nsenter -t 1 -m -- mount -t ext4 -o ro,loop "$HERE/apex_payload.img" /apex/com.meta.xr && ls /apex/com.meta.xr
+    ;;
+
+*) sed -n '2,15p' "$0" ;;
+esac

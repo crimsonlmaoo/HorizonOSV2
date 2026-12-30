@@ -1,0 +1,43 @@
+XR bring-up on the HZOS GSI - device results (2026-12-30, parent, one-shot DSU + hzos-kernel-diagnostic-gsi.img)
+
+All tests on the real headset, GSI LineageOS 21 Android 14, root adb, SELinux permissive, 3664x1920.
+
+1. Flat stereo without a runtime (hzxr.sh flat) - PASS
+   - Output: flat pid 4558 / display 3664x1920, picture 1319.04x691.2 per eye / flat stereo is on.
+   - Layers: hzos_flat_stereo#148, hzos_flat_stereo_black#149, hzos_flat_stereo_eye0#150, hzos_flat_stereo_eye1#154.
+   - Screenshot: evidence/xr-flat-stereo-desktop.png (same desktop in both eyes on black, fixed to the head).
+
+2. Staging (hzxr.sh install) - PASS after parent fixes
+   - hzxr.sh install now remounts /system/system_ext; installs 80 files.
+   - HzosXrPermissions.apk failed INSTALL_FAILED_DUPLICATE_PERMISSION (WRITE_SETTINGS owned by org.hzos.shell);
+     xr/stage.py now excludes READ_FOCUS_STATE, READ_SETTINGS, WRITE_SETTINGS from the permissions APK.
+   - After stop/start the framework hangs waiting for apexservice (apexd is a disabled oneshot in the v137 rc);
+     parent ran `start apexd`, then package service came up (hzxr.sh restart loop relies on the same).
+
+3. Runtime start (hzxr.sh start) - runtime reaches CompositorServer, then 20 s ANR
+   - v2.10 daemons up: PreferencesService, vrfocus, runtimeipchelper, vrdevice, runtimeipcbroker (patched
+     RuntimeIpcBroker::connect skips Meta-only getVersionNameForPackage -> stays alive).
+   - Parent shim fixes needed: getPackageForPid maps pid->uid->package via /data/system/packages.list;
+     PermissionCache::checkCallingPermission shim preloaded into hzxr_settingsserver (LD_PRELOAD log.so)
+     allows uid 10185 / com.oculus.systemdriver (log: "HzosXrShim: PermissionCache::checkCallingPermission(pid=.. uid=10185) -> 1").
+   - Verified log sequence:
+       RuntimeIpcBroker: Connection established for com.oculus.systemdriver -- com.oculus.vrruntimeservice [uid: 10185, pid: ...]
+       VrRuntimeService: rsloaderServer_->FinalizeServer / rsdeviceServer->FinalizeServer / rssdkServer->InitServer SUCCESS
+       VrRuntimeService: nativeInitVrRuntimeService: Initializing CompositorServer
+       HzosXrSurface: createSurfaceManager(3), HZOS clean-room SurfaceFlinger path
+       HzosXrSurface: createSurface 'vsync_kick' 1x1 ... created 'vsync_kick' ... setLayer(0)
+       CompositorVR: WarpThreadInit(): WarpThreadInitDuration=10.5693s / Warp thread waiting for first client
+       RipcServerMgr: RegisterServer: SUCCESS ... (DDCDataServer)
+       VrRuntimeServiceTrexInterfaces: Starting FaceEyeTrackingReceiver
+       nativeInitVrRuntimeService: Initialize ClientMgr -> ClientMgr::Initialize -> XrPerformanceManager / CentralResourceControl
+   - BLOCKER: nativeInitVrRuntimeService runs on the service main thread for ~23 s; ActivityManager applies the
+     20 s foreground service-execution timeout (am start-service as shell is a foreground caller):
+       W ActivityManager: Timeout executing service: ServiceRecord{... com.oculus.systemdriver/com.oculus.vrruntimeservice.VrRuntimeService}
+       E ActivityManager: ANR in com.oculus.vrruntimeservice ... Killing ...: user request after error
+   - Tried: am start-service (same 20 s), settings put global hide_error_dialogs 1 (still killed),
+     starting from FlatXr's background receiver -> refused ("Not allowed to start service ... not exported from uid 10185").
+   - Next: offload nativeInitVrRuntimeService off the main thread (VrDriver dex patch) so onCreate returns fast;
+     then test hzxr.sh client (FlatXr OpenXR test card) and look for the vr_compositor layer.
+   - Non-fatal noise: PreferencesService denies some per-key permissions ("check app key's permission field"),
+     runtime retries "Failed to register with PreferencesManager, will retry in LazyInitialize"; SpatialWindowManager
+     role holder lookup throws SecurityException (caught); horizonos.permission.READ/SET_VR_DEVICE_PARAMS denied.
