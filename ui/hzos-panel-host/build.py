@@ -63,13 +63,18 @@ def patch_library(archive: zipfile.ZipFile) -> tuple[dict[str, bytes], list[str]
     return {"classes2.dex": bytes(dex), host.PARAMS_DEFAULTS: params}, notes
 
 
-def patch_settings(archive: zipfile.ZipFile, keep_vrdevice: bool) -> tuple[dict[str, bytes], list[str]]:
+def patch_settings(archive: zipfile.ZipFile, keep_vrdevice: bool,
+                   keep_link: bool) -> tuple[dict[str, bytes], list[str]]:
     dex = bytearray(archive.read("classes2.dex"))
-    notes = [host.skip_settings_caller_check(dex)]
+    notes = [host.skip_settings_caller_check(dex), host.skip_location_reset(dex), host.assume_no_lock_pattern(dex)]
     if not keep_vrdevice:
         notes += host.stub_vrdevice_calls(dex)
     dex_patch.fix_dex_header(dex)
-    return {"classes2.dex": bytes(dex)}, notes
+    overrides = {"classes2.dex": bytes(dex)}
+    if not keep_link:
+        overrides[host.LINK_LIBRARY] = host.stub_link_library(archive.read(host.LINK_LIBRARY))
+        notes.append(f"{host.LINK_LIBRARY}: {len(host.LINK_ENTRY_POINTS)} JNI entry points report no Link connection")
+    return overrides, notes
 
 
 def patch_manifest(name: str, data: bytes) -> tuple[bytes, list[str]]:
@@ -108,7 +113,7 @@ def verify_output(source: pathlib.Path, output: pathlib.Path, changed: set[str],
     return len(names) - len(changed)
 
 
-def build(name: str, keep_vrdevice: bool, keystore: pathlib.Path, tools: pathlib.Path) -> dict:
+def build(name: str, keep_vrdevice: bool, keep_link: bool, keystore: pathlib.Path, tools: pathlib.Path) -> dict:
     target = TARGETS[name]
     source = UI_ROOT / "files" / target["source"]
     if not source.is_file():
@@ -120,7 +125,7 @@ def build(name: str, keep_vrdevice: bool, keystore: pathlib.Path, tools: pathlib
         if name == "library":
             overrides, notes = patch_library(archive)
         else:
-            overrides, notes = patch_settings(archive, keep_vrdevice)
+            overrides, notes = patch_settings(archive, keep_vrdevice, keep_link)
         overrides["AndroidManifest.xml"], manifest_notes = patch_manifest(name, archive.read("AndroidManifest.xml"))
     OUTPUT.mkdir(parents=True, exist_ok=True)
     unsigned, aligned = OUTPUT / f"{name}-unsigned.apk", OUTPUT / f"{name}-aligned.apk"
@@ -151,6 +156,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="must be the key that signs HZOS Shell")
     parser.add_argument("--keep-vrdevice", action="store_true",
                         help="keep the VrApiManager calls (only when the vrdevice service runs)")
+    parser.add_argument("--keep-link", action="store_true",
+                        help="keep the Quest Link library (only when the XRSP broker runs)")
     args = parser.parse_args(argv)
     if not args.keystore.is_file():
         print(f"error: missing keystore {args.keystore}; build ui/hzos-shell first", file=sys.stderr)
@@ -160,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     records = json.loads(manifest_path.read_text("utf-8")) if manifest_path.is_file() else {}
     try:
         for name in (TARGETS if args.target == "all" else [args.target]):
-            records[name] = build(name, args.keep_vrdevice, args.keystore, tools)
+            records[name] = build(name, args.keep_vrdevice, args.keep_link, args.keystore, tools)
     except host.PatchError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

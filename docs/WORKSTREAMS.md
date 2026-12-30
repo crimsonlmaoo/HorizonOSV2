@@ -433,3 +433,31 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
 - 2026-12-30 (late) - User rejected the HZOS-drawn lookalike shell and asked to fix the Navigator bar and make HZOS Shell actually the v71 UI. Two subagents delivered, offline-only (headset was charging/disconnected):
   - Navigator bar (GPT-6 Luna xhigh): ui/hzos-navbar/ (build.py, patch_navbar_manifest.py, README) + docs/V71_NAVBAR.md. Pins the v71 LibraryPanelApp (sha256 fbb855e9..., version 71.0.0.588.685); sets resizeableActivity=true, optional native libs, uses-library; builds artifacts/hzos-navbar/LibraryPanelApp-v71-hzos-navbar.apk. Root cause of the wrong look: fullscreen launch (no freeform panel manager on the GSI) + GSI light uiMode selecting v71 light QDS theme. Test plan: enable freeform settings, cmd uimode night yes, am start --windowingMode 5 --bounds (1794x82). Not yet device-tested.
   - HZOS Shell 0.3 real v71 panel host (Claude Opus 5.6 high): ui/hzos-panel-host/ (build.py, patch_panel_host.py, tests) + rewritten ui/hzos-shell/ + docs/V71_SHELL_HOST.md. HZOS Shell supplies Surfaces/socket to the real v71 Library/Settings/QuickSettings *StandalonePanelService (Messenger what=2 protocol, layeredInput/command framing decoded), dual-eye 1:1 draw of the panel buffer, v71 skybox backdrop and sounds, recovery card + Android app list fallback. Local APK patches (v71-only sources): caller check replaced by signature permission org.hzos.permission.HOST_V71_PANEL owned by HZOS Shell, uses-library/native-libs, Library Unknown Sources on, Settings brightness stubbed, Library resizeableActivity for navbar. Outputs artifacts/hzos-panel-host/*.apk. Offline tests: 5 unit tests pass (v71 libpanelappsdk.so parser run in emulator), hzos.py validate passes. Not yet device-tested.
+
+- 2026-12-30 (device round 2) - SettingsPanelApp-v71-hosted.apk rebuilt by panel-host agent (Claude Opus 5.6
+  high follow-up): 23 libairlinkjni.so functions neutralised (missing XRSP/Link broker no longer aborts),
+  Settings first-run getPermissionFlags/location block skipped, LockscreenService lock-status query replaced
+  by v71's own "no lock" branch. Device-verified: real v71 Quick settings and Settings panels both render in
+  both eyes (evidence/hzos-shell-0.3-quick-settings.png, evidence/hzos-shell-0.3-settings.png); Library still
+  passes. Known gaps: Security/App permissions/Wi-Fi details pages likely crash; warmth/search may hang on
+  missing vrdevice; brightness slider is a no-op.
+- 2026-12-30 (device round 2) - 10 clean-room HZOS sample apps delivered (ui/hzos-testapps, docs/TEST_APPS.md):
+  Calendar, Clock, Contacts, Messaging, Phone, Notes, Files, Gallery, Music, Calculator (~25 KB each, v71-like
+  dark screens, own icons). Installed on device; v71 Library Unknown Sources lists them in both eyes and
+  tapping HZOS Calculator launches it (evidence/hzos-shell-0.3-unknown-testapps.png,
+  evidence/hzos-testapp-calculator.png).
+- 2026-12-30 (device round 2) - Parent fixed HZOS Shell openNavigatorBar(): hidden ActivityOptions
+  setLaunchWindowingMode reflection is blocked on the GSI, so the freeform mode is requested via the
+  ActivityOptions bundle key android.activity.windowingMode=5, and the window top is anchored at
+  paneHeight-dp(220) because freeform enforces a 220dp minimum height. Verified: LibraryPanelApp
+  SystemBarActivity opens freeform at Rect(18,1613-1812,1905) as the light-glass 2D theater control bar
+  (evidence/v71-navigator-bar-v2.png) - NOT the original v71 dock; the real dock is SystemUX's
+  AnytimeUIPanelService (v71 "Anytime UI"), delegated to a new agent.
+- 2026-12-30 - User provided Quest-ui.rar (third-party clean-room web remake of Horizon OS v71 with v71
+  firmware APKs/images, icons/sounds/fonts and layout source). Moved from Downloads to
+  artifacts/quest-ui-ref/quest-ui.rar (ignored; no copy left in Downloads), extracted to temp, small reference
+  subset at artifacts/quest-ui-ref/remake/; documented in docs/QUEST_UI_REFERENCE.md and steered to the
+  AnytimeUI dock and XR agents as a reference only.
+- 2026-12-30 - In progress (subagents): ui/hzos-anytime AnytimeUI Navigator dock hosting + standalone host
+  test (GPT-6 Luna xhigh); xr/ + docs/XR_BRINGUP.md XR runtime bring-up from the headset's v2.10 /odm runtime
+  (Claude Opus 5.6 high, one Claude agent only because of the user's 5-hour quota).

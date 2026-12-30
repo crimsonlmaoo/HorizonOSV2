@@ -247,13 +247,78 @@ class PatchTest(unittest.TestCase):
             original = archive.read("classes2.dex")
         dex = bytearray(original)
         host.skip_settings_caller_check(dex)
+        host.skip_location_reset(dex)
+        host.assume_no_lock_pattern(dex)
         self.assertEqual(len(host.stub_vrdevice_calls(dex)), len(host.VRDEVICE_CALLS))
         self.assertEqual(len(dex), len(original))
-        # 4 bytes for the caller check, at most 8 per brightness call
+        # 4 bytes for the caller check, 2 for the location reset, 8 for the lock pattern and at most
+        # 8 per brightness call
         changed = sum(a != b for a, b in zip(original, dex))
-        self.assertLessEqual(changed, 4 + 8 * len(host.VRDEVICE_CALLS))
+        self.assertLessEqual(changed, 4 + 2 + 8 + 8 * len(host.VRDEVICE_CALLS))
+        for patch in (host.stub_vrdevice_calls, host.skip_location_reset, host.assume_no_lock_pattern):
+            with self.assertRaises(host.PatchError):
+                patch(dex)
+
+    def test_lock_status_and_reauthentication_are_unchanged(self):
+        with zipfile.ZipFile(source_apk("settings")) as archive:
+            original = archive.read("classes2.dex")
+        dex = bytearray(original)
+        host.assume_no_lock_pattern(dex)
+        parsed = host.dex_patch.Dex(original)
+        at = host._insns(parsed, host.LOCKSCREEN_HELPER, "shouldUseLockPattern", "(Landroid/content/Context;)Z")
+        self.assertEqual([i for i, (a, b) in enumerate(zip(original, dex)) if a != b and not at <= i < at + 8], [])
+
+    def test_link_library_returns_without_a_broker(self):
+        try:
+            import unicorn
+            from elftools.elf.elffile import ELFFile
+            from unicorn import arm64_const as arm
+        except ImportError as error:
+            raise unittest.SkipTest(str(error))
+        import io
+        with zipfile.ZipFile(source_apk("settings")) as archive:
+            original = archive.read(host.LINK_LIBRARY)
+        patched = host.stub_link_library(original)
         with self.assertRaises(host.PatchError):
-            host.stub_vrdevice_calls(dex)
+            host.stub_link_library(patched)
+
+        elf = ELFFile(io.BytesIO(original))
+        exports = {s.name[len(host.LINK_SYMBOL_PREFIX):]: (s["st_value"], s["st_size"])
+                   for s in elf.get_section_by_name(".dynsym").iter_symbols()
+                   if s.name.startswith(host.LINK_SYMBOL_PREFIX)}
+        for name in ("shouldShowOculusLinkButton", "isOculusLinkBasicSessionConnected"):
+            exports.pop(name)
+        self.assertEqual(exports, host.LINK_ENTRY_POINTS)
+        code = next(s for s in elf.iter_segments() if s["p_type"] == "PT_LOAD" and s["p_flags"] & 1)
+        self.assertEqual((code["p_vaddr"], code["p_offset"]), (0, 0))
+        allowed = {i for address, size in exports.values() for i in range(address, address + size)}
+        self.assertEqual([i for i, (a, b) in enumerate(zip(original, patched)) if a != b and i not in allowed], [])
+
+        # Run each entry point. Nothing outside the patched stubs is mapped as valid code.
+        env, functions, new_string, done, stack = 0x100000, 0x101000, 0x102000, 0x103000, 0x108000
+        for name in exports:
+            uc = unicorn.Uc(unicorn.UC_ARCH_ARM64, unicorn.UC_MODE_ARM)
+            uc.mem_map(0, 0x10000)
+            for i in sorted(allowed):
+                uc.mem_write(i, patched[i:i + 1])
+            uc.mem_map(env, 0x10000)
+            uc.mem_write(env, struct.pack("<Q", functions))
+            uc.mem_write(functions + 167 * 8, struct.pack("<Q", new_string))  # JNIEnv->NewStringUTF
+            uc.mem_write(new_string, struct.pack("<I", 0xD65F03C0))
+            seen = []
+            uc.hook_add(unicorn.UC_HOOK_CODE, lambda u, *_: seen.append(
+                (u.reg_read(arm.UC_ARM64_REG_X0), bytes(u.mem_read(u.reg_read(arm.UC_ARM64_REG_X1), 1)))),
+                begin=new_string, end=new_string)
+            for register, value in ((arm.UC_ARM64_REG_X0, env), (arm.UC_ARM64_REG_X1, env),
+                                    (arm.UC_ARM64_REG_LR, done), (arm.UC_ARM64_REG_SP, stack)):
+                uc.reg_write(register, value)
+            uc.emu_start(exports[name][0], done, count=20)
+            self.assertEqual(uc.reg_read(arm.UC_ARM64_REG_PC), done, name)
+            self.assertEqual(uc.reg_read(arm.UC_ARM64_REG_SP), stack, name)
+            if name == "getPairingState":
+                self.assertEqual(seen, [(env, b"\0")])
+            else:
+                self.assertEqual((uc.reg_read(arm.UC_ARM64_REG_X0), seen), (0, []), name)
 
     def test_missing_service_is_reported(self):
         with zipfile.ZipFile(source_apk("library")) as archive:

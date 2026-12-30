@@ -16,15 +16,31 @@ vrdevice stub (SettingsPanelApp only, optional)
     brightness while binding its layout, so without that service its main thread never returns.
     The calls are replaced by fixed values. Build with --keep-vrdevice once the service runs.
 
+Link broker stub (SettingsPanelApp only, optional)
+    libairlinkjni.so calls abort() when the XRSP Link broker is missing, and Quick settings registers
+    two Link observers while it is being created. The JNI entry points of that library now report
+    "nothing connected" instead of looking for the broker. Build with --keep-link once it runs.
+
+One-time location reset (SettingsPanelApp only)
+    On its first start SettingsService revokes the location permission of every app and turns
+    location off. That needs a system signature, so the service crashes. The block is skipped.
+
+Lock pattern wording (SettingsPanelApp only)
+    The Settings home asks LockscreenService whether to write "pattern" or "passcode" on its Security
+    tile and crashes because the service is missing. LockscreenManagerHelper.shouldUseLockPattern
+    now takes its own "no lock is set" branch. The lock status query itself, and the
+    re-authentication and app lock checks that use it, are unchanged.
+
 Unknown Sources tab (LibraryPanelApp only)
     v71 ships the tab behind a DeviceConfig flag whose bundled default is off. The local default is
     set to on, because it is the part of the v71 Library that lists apps installed without an
     account.
 
-No account, token, attestation or lockscreen code is touched.
+No account, token, attestation, lock status or authentication code is touched.
 """
 from __future__ import annotations
 
+import hashlib
 import pathlib
 import struct
 import sys
@@ -67,6 +83,48 @@ VRDEVICE_CALLS = (
     (_QUICK, "getBrightness", "()I", 0x04, "getDisplayBrightness"),
     (_QUICK, "onBrightnessProgressChanged", "(I)V", 0x21, "setDisplayBrightness"),
 )
+
+LINK_LIBRARY = "lib/arm64-v8a/libairlinkjni.so"
+LINK_LIBRARY_SHA256 = "79be9f36dfb9ab129cecb93fed8d6c5eef506c393ba557f8d95042cc5c25370f"
+LINK_SYMBOL_PREFIX = "Java_com_oculus_xrsp_OculusLink_"
+# JNI entry points that abort without the broker: name -> (address, size). The addresses are also
+# file offsets, because the library's code segment starts at 0. shouldShowOculusLinkButton and
+# isOculusLinkBasicSessionConnected already return false without a broker and are left alone.
+LINK_ENTRY_POINTS = {
+    "registerOculusLinkBasicSessionConnectedObserver": (0x54A0, 12),
+    "registerShouldShowOculusLinkButtonObserver": (0x54AC, 12),
+    "unregisterOculusLinkObserver": (0x54B8, 8),
+    "setAirlinkEnabled": (0x54C0, 8),
+    "setAirlinkCounterpart": (0x54C8, 12),
+    "forgetAirlinkCounterpart": (0x54D4, 4),
+    "setAirlinkEnabledSecured": (0x54D8, 20),
+    "setAirlinkCounterpartNameSecured": (0x54EC, 20),
+    "forgetAirlinkCounterpartNameSecured": (0x5500, 12),
+    "startAirlinkPairingSecured": (0x550C, 12),
+    "setAirlinkPairingResultSecured": (0x5518, 20),
+    "registerPairingStateObserver": (0x552C, 8),
+    "unregisterPairingStateObserver": (0x5534, 8),
+    "getPairingState": (0x553C, 4),
+    "getPairedCertFingerprint": (0x5540, 4),
+    "getPairingCode": (0x5544, 4),
+    "getPairingName": (0x5548, 4),
+    "getHostNetworkAdapterType": (0x554C, 4),
+    "getRTTNs": (0x5550, 4),
+    "calculateRTT": (0x5554, 4),
+    "registerOafBroadcastListener": (0x5558, 8),
+    "unregisterOafBroadcastListener": (0x5560, 8),
+    "sendOafCommand": (0x5568, 36),
+}
+_RETURN_ZERO = (0xAA1F03E0, 0xD65F03C0)  # mov x0, xzr ; ret
+# return env->NewStringUTF("")
+_RETURN_EMPTY_STRING = (0x10000081,  # adr x1, #16
+                        0xF9400010,  # ldr x16, [x0]
+                        0xF9429E10,  # ldr x16, [x16, #0x538]
+                        0xD61F0200,  # br x16
+                        0)
+
+SETTINGS_SERVICE = _SETTINGS + "service/SettingsService;"
+LOCKSCREEN_HELPER = "Lcom/oculus/common/appsutil/LockscreenManagerHelper;"
 
 
 class PatchError(RuntimeError):
@@ -140,6 +198,51 @@ def stub_vrdevice_calls(blob: bytearray) -> list[str]:
                 _put(blob, at, 0x0013 | register << 8, BRIGHTNESS_PERCENT, 0, 0)  # const/16 vN, 50
         done.append(f"{cls[1:-1].rsplit('/', 1)[-1]}.{name}: {callee} stubbed")
     return done
+
+
+def skip_location_reset(blob: bytearray) -> str:
+    dex = dex_patch.Dex(bytes(blob))
+    at = _insns(dex, SETTINGS_SERVICE, "onCreate", "()V") + 0x1020 * 2
+    units = _units(blob, at, 8)
+    # const-string v4 ; invoke-static getPrefStoreBoolean ; move-result v0 ; if-nez v0, +0x20
+    if (units[0] != 0x041A or dex.string(units[1]) != "location_permission_has_been_reset"
+            or _invoked(dex, blob, at + 4) != f"{SETTINGS_SERVICE}->getPrefStoreBoolean"
+            or units[5:] != (0x000A, 0x0039, 0x0020)):
+        raise PatchError("SettingsService.onCreate: location reset is not where expected (already patched?)")
+    _put(blob, at + 12, 0x0029)  # goto/16 +0x20
+    return "SettingsService.onCreate: skip the one-time location reset for all apps"
+
+
+def assume_no_lock_pattern(blob: bytearray) -> str:
+    dex = dex_patch.Dex(bytes(blob))
+    at = _insns(dex, LOCKSCREEN_HELPER, "shouldUseLockPattern", "(Landroid/content/Context;)Z")
+    # invoke-static getLockStatus ; move-result v0 ; if-lez v0
+    if (blob[at] != 0x71 or _invoked(dex, blob, at) != f"{LOCKSCREEN_HELPER}->getLockStatus"
+            or _units(blob, at + 6, 2) != (0x000A, 0x003D)):
+        raise PatchError("shouldUseLockPattern does not start as expected (already patched?)")
+    target = at + 0x23 * 2
+    if blob[target] != 0x71 or blob[target - 2] != 0x0F:
+        raise PatchError("shouldUseLockPattern: the no-lock branch is not where expected")
+    _put(blob, at, 0x0112, 0x2228, 0, 0)  # const/4 v1, 0 ; goto +0x22
+    return "LockscreenManagerHelper.shouldUseLockPattern: take the no-lock branch"
+
+
+def stub_link_library(blob: bytes) -> bytes:
+    """Every entry in LINK_ENTRY_POINTS returns 0, null or false; getPairingState returns ""."""
+    if hashlib.sha256(blob).hexdigest() != LINK_LIBRARY_SHA256:
+        raise PatchError(f"{LINK_LIBRARY} is not the pinned v71 build (already patched?)")
+    out = bytearray(blob)
+    shared = LINK_ENTRY_POINTS["sendOafCommand"][0]
+    empty_string = shared + 4 * len(_RETURN_ZERO)
+    struct.pack_into(f"<{len(_RETURN_EMPTY_STRING)}I", out, empty_string, *_RETURN_EMPTY_STRING)
+    for name, (address, size) in LINK_ENTRY_POINTS.items():
+        if size >= 8:
+            struct.pack_into("<2I", out, address, *_RETURN_ZERO)
+        else:
+            # AirlinkUtils calls equals() on the pairing state without a null check.
+            target = empty_string if name == "getPairingState" else shared
+            struct.pack_into("<I", out, address, 0x14000000 | (target - address) // 4)  # b target
+    return bytes(out)
 
 
 def enable_unknown_sources(params: bytes) -> bytes:

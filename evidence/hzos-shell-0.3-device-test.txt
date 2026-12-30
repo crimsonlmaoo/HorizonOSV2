@@ -58,3 +58,18 @@ NAVIGATOR BAR (v71 SystemBarActivity, freeform):
   Screenshot evidence\v71-navigator-bar-v2.png: left eye shows the complete real v71 Navigator bar (light glass translucent
   strip: gear | wifi | battery, Meta | app grid | people | cast, avatar | bell | clock) at the bottom over the skybox,
   under the real v71 Library panel. Right eye has no bar (separate Android window; single-panel limitation).
+
+UPDATE after rebuilt SettingsPanelApp-v71-hosted.apk (sha256 4f6d99e5...) installed:
+- QUICK SETTINGS: PASS. HzosPanel: QUICK_SETTINGS configure 3 0 0 0 0 4680 / layerResize #main 1427 892 /
+  layerVisibility #main 1 / loading complete; process com.oculus.panelapp.settings:quicksettings alive; no crash.
+  Screenshot evidence/hzos-shell-0.3-quick-settings.png.
+- SETTINGS: PASS. HzosPanel: SETTINGS configure 3 0 0 0 0 4680 / layerResize #main 1427 892 / layerVisibility
+  #main 1 / loading complete; process com.oculus.panelapp.settings:settings alive; no crash. Screenshot
+  evidence/hzos-shell-0.3-settings.png (System, Physical Space, Wi-Fi, Personalization, Storage, Apps,
+  Notifications, Profiles, Devices, Movement tracking, Accessibility, Privacy and Safety, Security, Experimental).
+- TEST APPS: 10 HZOS sample APKs installed as data apps -> listed in Library Unknown Sources in both eyes
+  (evidence/hzos-shell-0.3-unknown-testapps.png). Tapping HZOS Calculator: LIBRARY > launch
+  {"componentName":"org.hzos.apps.calculator/org.hzos.testapps.DemoActivity"} -> ActivityTaskManager started
+  org.hzos.apps.calculator (uid 10141), rendered dark Calculator UI full-panel (evidence/hzos-testapp-calculator.png).
+- Reference: user's Quest-ui.rar moved from Downloads to artifacts/quest-ui-ref/quest-ui.rar (ignored); see
+  docs/QUEST_UI_REFERENCE.md.

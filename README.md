@@ -175,6 +175,33 @@ the base-coding flow.
   [evidence/v71-navigator-bar.png](evidence/v71-navigator-bar.png) and
   [evidence/v71-systemux-xbox-onboarding.png](evidence/v71-systemux-xbox-onboarding.png).
   Details in [docs/VRSHELL_RUNTIME.md](docs/VRSHELL_RUNTIME.md) section 4c / E1.
+- **HZOS Shell 0.3 hosts the real v71 panels (device-verified 2026-12-30):** HZOS Shell no longer
+  draws its own home. It hosts the real v71 **Library** panel as home (both eyes, viewport
+  1427×892 over the v71 skybox), plus the real v71 **Quick settings** and **Settings** panels
+  through the decoded `*StandalonePanelService` protocol (Surface + socket + `layeredInput`). All
+  three load and render on the headset; the HZOS-drawn switcher strip remains as the fallback
+  launcher, and a recovery card appears if a panel fails. Local compatibility patches (v71-only
+  APKs, every other entry byte-identical): Meta-VrShell caller check replaced with an HZOS-Shell
+  signature permission, Library Unknown Sources on, Settings brightness stubbed, 23 Link-broker
+  native calls neutralised, Settings first-run permission block and lockscreen query bypassed.
+  Evidence: `evidence/hzos-shell-0.3-library.png`, `hzos-shell-0.3-quick-settings.png`,
+  `hzos-shell-0.3-settings.png`; docs `V71_SHELL_HOST.md`. Known gaps: Security / App permissions /
+  Wi-Fi details pages may crash, warmth/search may hang on the missing `vrdevice`, brightness is
+  fixed.
+- **HZOS sample apps for the Library:** `ui/hzos-testapps/` builds 10 clean-room test apps
+  (Calendar, Clock, Contacts, Messaging, Phone, Notes, Files, Gallery, Music, Calculator, ~25 KB
+  each). Installed as data apps they appear in the v71 Library's Unknown Sources list and launch
+  from its tiles (verified with HZOS Calculator on device). See `docs/TEST_APPS.md`.
+- **Navigator bar:** the real v71 Navigator **dock** (the dark bottom bar with avatar/status capsule,
+  bell, coloured app tiles, settings gear, apps grid) is `SystemUX.apk`'s
+  `com.oculus.panelapp.anytimeui.AnytimeUIPanelService`; hosting it as HZOS Shell's persistent main
+  bar is in progress (`ui/hzos-anytime/`, `docs/V71_ANYTIME_BAR.md` pending). The freeform
+  `SystemBarActivity` opened by the strip's "Navigator bar" button is only the 2D theater control
+  bar (v71 light-glass row), not the dock.
+- **Quest-UI reference:** the user-supplied `Quest-ui.rar` (a third-party clean-room web remake of
+  Horizon OS v71 with its firmware APKs/images, icons/sounds/fonts and layout source) now lives,
+  ignored, at `artifacts/quest-ui-ref/quest-ui.rar`; see `docs/QUEST_UI_REFERENCE.md` for contents
+  and how it is used as a reference only.
 - **v71 VrShell on the GSI (in progress):** raw OTA APK is missing its v2 signature block; after
   local re-signing it installs. `ui/v71-port/build_vrshell_v71ui.py` now produces the tested
   `VrShell-v71ui` system app: `zipalign -p` + debug signature, manifest `<uses-library

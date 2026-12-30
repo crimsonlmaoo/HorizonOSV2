@@ -5,10 +5,18 @@ own views into a surface that HZOS Shell supplies. Settings and Quick settings w
 
 - **[V]** verified in the v71 binaries or the GSI image
 - **[E]** verified by running v71's native parser in an emulator on the PC
+- **[D]** seen on the headset
 - **[?]** needs the headset
 
-**Status: built and checked offline only. No panel has been hosted on the headset yet.** The Library is the strongest
-candidate. Settings and Quick settings use many more privileged APIs and are likely to need another round of fixes.
+**Status**
+
+| Panel | Headset result |
+| --- | --- |
+| Library | Works in both eyes. Tabs switch, no crash [D] |
+| Quick settings | First build crashed: `libairlinkjni.so` aborts without the Quest Link broker [D]. Fixed in the current build, not retested yet [?] |
+| Settings | First build crashed: `SettingsService` may not call `getPermissionFlags` [D]. Fixed in the current build, together with a second crash found by reading the code. Not retested yet [?] |
+
+HZOS Shell showed its recovery card after both crashes [D].
 
 ## What is installed
 
@@ -78,6 +86,19 @@ adb shell am start -n org.hzos.shell/.ShellActivity -a org.hzos.shell.action.OPE
 adb shell am start -n org.hzos.shell/.ShellActivity -a org.hzos.shell.action.OPEN_ROUTE --es route systemux://quick_settings
 ```
 
+To retest only these two after the fix, HZOS Shell and the Library can stay as they are:
+
+```powershell
+adb install -r -d -g --no-incremental artifacts\hzos-panel-host\SettingsPanelApp-v71-hosted.apk
+adb shell am force-stop com.oculus.panelapp.settings
+adb logcat -c
+adb shell am start -n org.hzos.shell/.ShellActivity -a org.hzos.shell.action.OPEN_ROUTE --es route systemux://quick_settings
+```
+
+Pass for Quick settings: the panel shows its sliders and buttons, and the log has no `registerObserver` abort. Then open
+`systemux://settings`. Pass for Settings: a grid of tiles (System, Wi-Fi, Storage, Security and so on). If either one
+crashes again, the useful part of the log is `AndroidRuntime` or `DEBUG` up to the first `com.oculus` line.
+
 ### If it fails
 
 HZOS Shell shows a card with the reason. The Library is retried three times (2, 5 and 15 seconds).
@@ -89,6 +110,9 @@ HZOS Shell shows a card with the reason. The Library is retried three times (2, 
 | `SecurityException` naming `READ_FOCUS_STATE` | The panel lacks the permission. Reinstall HZOS Shell, then the panel |
 | `The panel stopped responding` | The panel's main thread is waiting for a service. Look for `Failed to connect to service NAME` |
 | `INSTALL_FAILED_DUPLICATE_PERMISSION` | Another installed package, signed with a different key, already defines one of the permissions |
+| `registerObserver: condition 'broker != nullptr' failed` | An old Settings build, or one made with `--keep-link` |
+| `getPermissionFlags requires ...` while `SettingsService` is created | An old Settings build |
+| `getPermissionFlags requires ...` or `LockscreenManager.lockStatus()` on a null object, after opening a page | Known limit of that page, see [Known gaps](#known-gaps) |
 | `NoSuchMethodError` in Settings only | A hidden Android API is blocked. For diagnosis: `adb shell settings put global hidden_api_policy 1`, then force-stop the panel |
 
 Undo:
@@ -158,9 +182,14 @@ byte-identical to the original.
 | Optional native libraries, `uses-library com.oculus.os.platform` | Both | Same as the existing panel builds |
 | Unknown Sources tab on by default | Library | v71 hides it behind a server flag that is off without a Meta server |
 | Fixed brightness instead of `VrApiManager` calls | Settings | Those calls wait forever for the missing `vrdevice` service, and Quick settings makes one while it is being created. The brightness slider therefore does nothing. Use `--keep-vrdevice` once that service runs |
+| Quest Link library reports "nothing connected" | Settings | 23 JNI entry points of `libairlinkjni.so` abort the process when the Quest Link (XRSP) broker is missing, and Quick settings calls two of them while it is being created. They now return 0, null or false. The two status queries that already cope are unchanged. Quest Link and Air Link do not work either way. Use `--keep-link` once the broker runs |
+| Skip the one-time location reset | Settings | On its first start `SettingsService` revokes location access for **every** app and turns location off. That needs a system signature, so the service crashed. Skipped every time; the app's own marker stays unset |
+| Assume "no lock pattern" for labels | Settings | The Settings home asks the missing `LockscreenService` whether to write "pattern" or "passcode" on the Security tile. `shouldUseLockPattern` now takes v71's own "no lock is set" branch. It only chooses labels and which lock options are listed |
 | `resizeableActivity` on the Navigator bar | Library | Shared with `ui\hzos-navbar` |
 
-No account, token, attestation or lockscreen code is changed.
+No account, token, attestation, lock status or authentication code is changed. The lock status query and the
+re-authentication and app lock checks that use it are the original ones. If the image ever provides `LockscreenService`,
+remove the label patch, or Settings may name the wrong kind of lock.
 
 HZOS Shell also defines `com.oculus.permission.READ_SETTINGS`, `WRITE_SETTINGS` and `READ_FOCUS_STATE`, which v71's
 preference and focus services check. On stock v71 they come from a system package the GSI lacks. They are `signature`
@@ -208,6 +237,8 @@ of the left half. The bar is a separate Android window, so it is visible to one 
 - `tests\test_panel_host.py` compiles HZOS Shell's `PanelWire.java`, encodes messages and feeds them to v71's own
   `libpanelappsdk.so` in the unicorn emulator. All seven were recognised with the right values. libc's `sscanf` is replaced
   by a small stand-in, so number parsing itself is not covered.
+- The patched `libairlinkjni.so` entry points were run in the same emulator with nothing else available: all 23 return, and
+  the names and addresses match the library's own symbol table.
 - D8 reads both patched dex files, and `dexdump` shows the intended instructions.
 - All Android framework methods HZOS Shell uses exist in the GSI's `framework.jar`.
 - The Library calls no hidden API that Android 14 blocks for its target SDK, except one optional call it catches.
@@ -221,7 +252,41 @@ Analysis scripts are in `artifacts\scratch\shell_host\tools\` (ignored), next to
 
 - Drag previews are not shown, and dragging a Library tile has no effect without VrShell.
 - v71 system dialogs, which panels ask the shell to show, are only logged.
+- Settings pages that crash the panel when opened, found by reading the code and left unpatched:
+  - **Security** reads the lock status, which needs `LockscreenService`.
+  - **App permissions** calls `getPermissionFlags`, which needs a system signature.
+  - **Wi-Fi details** uses hidden Android APIs. `hidden_api_policy 1` works around those.
+- Display warmth and the Settings search can hang the panel while they wait for the missing `vrdevice` service.
 - Settings pages that change Wi-Fi, Bluetooth or system settings need permissions a debug-signed app does not get. They
   would need the image's platform key and a privileged install.
 - The Android keyboard covers the full display and is not drawn once per eye.
 - The debug key is for local testing. A permanent image needs its own key for HZOS Shell and the panels together.
+
+## Device verification (2026-12-30, headset, one-shot DSU)
+
+Setup: HZOS Shell 0.3 + LibraryPanelApp-v71-hosted.apk + rebuilt SettingsPanelApp-v71-hosted.apk
+(sha256 4f6d99e5...), night mode yes, persist.oculus.guardian_disable=1, com.oculus.vrshell disabled,
+root adb, display 3664x1920.
+
+- **Library (home): PASS.** Real v71 Library in both eyes; Unknown Sources lists installed data apps and
+  tapping one emits `LIBRARY > launch {"componentName":...}` which HZOS Shell starts. Evidence:
+  evidence/hzos-shell-0.3-library.png, evidence/hzos-shell-0.3-unknown-testapps.png.
+- **Quick settings (systemux://quick_settings): PASS with the rebuilt Settings APK.** Logs: `QUICK_SETTINGS
+  configure 3 0 0 0 0 4680`, `layerResize #main 1427 892`, `layerVisibility #main 1`, `loading complete`;
+  process `com.oculus.panelapp.settings:quicksettings` stays alive. Screenshot
+  evidence/hzos-shell-0.3-quick-settings.png shows battery/time/Settings header, volume and brightness
+  sliders, Wi-Fi / Passthrough / Bluetooth / Boundary tiles and Microphone / Reset view / Night display /
+  Do Not Disturb / Report problem buttons.
+- **Settings (systemux://settings): PASS with the rebuilt Settings APK.** Logs: `SETTINGS configure 3 0 0 0 0
+  4680`, `layerResize #main 1427 892`, `layerVisibility #main 1`, `loading complete`; process
+  `com.oculus.panelapp.settings:settings` stays alive. Screenshot evidence/hzos-shell-0.3-settings.png shows
+  Search Settings plus the System, Physical Space, Wi-Fi, Personalization, Storage, Apps, Notifications,
+  Profiles, Devices, Movement tracking, Accessibility, Privacy and Safety, Security and Experimental tiles.
+- Before the rebuild Quick settings aborted in libairlinkjni.so (registerObserver, broker != nullptr) and
+  Settings died with SecurityException getPermissionFlags; both are fixed by the rebuilt Settings APK.
+- Still untested on device (predicted by code reading): Security / App permissions / Wi-Fi details pages
+  (may crash), display warmth and Settings search (may hang on the missing vrdevice service); the brightness
+  slider is a no-op by patch.
+- The HZOS Shell strip's "Navigator bar" button launches LibraryPanelApp's SystemBarActivity as a freeform
+  window in the left eye (light glass theater control bar). That is NOT the original dock from the user's
+  reference; the real v71 AnytimeUI dock work is tracked separately (docs/V71_ANYTIME_BAR.md, ui/hzos-anytime).
