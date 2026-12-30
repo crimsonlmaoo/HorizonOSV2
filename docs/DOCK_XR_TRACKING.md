@@ -144,6 +144,18 @@ Coexistence with the v2.10 XR runtime (needed for real use) exposed and fixed on
   `evidence/hzos-apps-flatxr-tile-with-runtime.png` and
   `evidence/xr-dock-library-coexist-log.txt`.
 
+Controller/tracking entry from the Shell: with the runtime up, `svc bluetooth enable` plus
+`am start -n org.hzos.shell/.ShellActivity -a org.hzos.shell.action.OPEN_ROUTE --es route
+systemux://settings/controllers` (what `tracking/enable_bluetooth_for_pairing.sh` does) opened the
+hosted v71 Settings **Controllers** page (Bluetooth / Controllers / Keyboard / Mouse / Gamepad)
+inside HZOS Shell while the HZOS XR pill stayed above the dock -
+`evidence/hzos-controllers-panel-with-runtime.png`. Bluetooth reported `bluetooth_on=1`; no Touch
+controller was physically paired in this test. Hand-mode request: after the split-scope seed, the
+runtime logs `going to hand mode since no controllers connected` / `Setting pref store signal to
+Hands expecting response from VROS` every 5 s; on a static table the tracker logs
+`VioInitialization: Skipping: Device is static` (3DoF, trackingservice not yet on RuntimeIPC), so
+hand enabling needs a worn/moved-headset test (see `docs/TRACKING_BRINGUP.md`).
+
 Known limits after this round: after an XR session exits (`am force-stop com.hzos.flatxr`) the
 v2.10 runtime's fullscreen presentation window stays on the Android display as a black,
 touch-occluding window from uid 10185 until the runtime is restarted (`hzxr.sh stop; hzxr.sh

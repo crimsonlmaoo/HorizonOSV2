@@ -23,7 +23,11 @@ fi
 show_state() {
     echo '--- tracking state ---'
     if command -v dumpsys >/dev/null 2>&1; then
-        dumpsys tracking 2>&1 | grep -i -E 'Engine State|Power state|systemState|tracking' | head -n 40
+        dump="/data/local/tmp/tracking-power-gate-$(date +%s)-$$.txt"
+        dumpsys tracking >"$dump" 2>&1
+        rc=$?
+        echo "dumpsys tracking exit=$rc file=$dump"
+        grep -i -E 'Engine State|Power state|systemState|tracking' "$dump" || true
     else
         echo 'dumpsys unavailable'
     fi

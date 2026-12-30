@@ -161,3 +161,235 @@ the temp device-test lane. Summary of what the live GSI reports:
   frame counters. (The v2.10 `hzxr_settingsserver` currently denies per-key permissions for the XR uid and
   `hzxr_prefs.so` breaks PrefStore upgrade, so preference writes to v71 keys still need the XR Preferences
   fix before this can be confirmed.)
+
+## Offline runtime gate and controller-input analysis (2026-12-30)
+
+This narrows the preference gate from the earlier artifact survey. The shipped
+runtime and v71 Settings code expose these independent values:
+
+| Preference / signal | Evidence and role | Bring-up value |
+|---|---|---|
+| `hand_tracking_enabled` | The v2.10 runtime schema in `VrDriver-hzos.apk!/r/bm.json` declares a boolean default of `false`. The runtime's `libvrruntimeservice.so` has initial-state listeners for it and logs `Tracking Service reports hands DISABLED/ENABLED`. | `true` |
+| `hand_tracking_opt_in` | The v71 SettingsPanelApp reads it as a boolean with default `false`. The v2.10 runtime listens to it and logs that it clears stale `hand_tracking_enabled` when the user is not opted in. | `true` |
+| `hand_tracking_opt_in_v20` | Declared by the framework SettingsManager, but no v2.10 runtime consumer was found in the inspected driver. | Leave as-is. |
+| `hand_tracking_use_iot` | Read by the v2.10 runtime; this selects the tracking backend. It is not the user opt-in or global enable. | Leave at stock value. |
+| `hand_tracking_opt_in_consent_decision_time` | Present in the v2.10 runtime preference schema and subscribed to by the runtime; offline evidence did not show it as the enable gate. | Leave at stock value. |
+| `multimodal_hands_and_controllers_enabled` | v2.10 runtime preference for simultaneous hands and controllers. It is separate from controller pairing and basic hand enablement. | Leave at stock default for the first test; use `--multimodal` only when testing simultaneous mode. |
+| `runtime/gk_bypass_bt_compat_check`, `runtime/gk_bypass_mm_bt_compat_check` | Runtime Gatekeeper signals for bypassing Bluetooth compatibility checks. | Do not set without a recorded compatibility rejection. |
+
+The tracker daemon itself does not contain the Oculus preference-name strings.
+It exposes `HandTrackingControl` and hand capability start/stop operations;
+`ServiceInputManager` in the runtime owns the preference and opt-in decision.
+The daemon also names configuration controls including
+`persist.ovr.tracking.handtracking.use_pal`,
+`persist.ovr.tracking.hand.injection_mode_enabled`,
+`persist.device_config.aconfig_flags.perception.hzos.perception.access.flags.hand_tracking_legacy_enabled`,
+and `persist.device_config.hzos_vendor_native.oculus_mobile_handtracking_pal_data_source`.
+Their accepted values, precedence, and live effect on this GSI are not
+established by static strings, so leave them unset. The first targeted test
+should seed only the two `true` values above and see whether the existing
+tracker starts its camera path.
+
+Generate the SQL at a caller-selected path. By default it writes the two
+required preference values; `--multimodal` adds the optional simultaneous-mode
+preference:
+
+```powershell
+python tracking\gen_tracking_prefs_sql.py --output artifacts\xr\tools\seed_tracking_prefs.sql
+# Optional, separate simultaneous-mode experiment:
+python tracking\gen_tracking_prefs_sql.py --multimodal --output artifacts\xr\tools\seed_tracking_prefs.sql
+```
+
+Generate the file, then push it to the startup seed path:
+
+```powershell
+adb -s $serial push artifacts\xr\tools\seed_tracking_prefs.sql /data/local/tmp/hzxr/tools/seed_tracking_prefs.sql
+```
+
+The parent startup script must apply it after `seed_runtime_prefs.sql` and the copied v71 legacy rows,
+but before `spawn settingsserver`. The generator is intentionally SQL-only;
+do not apply its output while `hzxr_settingsserver` is already running, because
+the service caches preference values and listeners. Reapply it on every start,
+after the base schema seed. `preferences_check.sh` reads the live DB and the
+tracking dump without writing either.
+
+`hand_tracking_opt_in` is not in the v2.10 driver schema resource, so the
+runtime-schema seed alone does not create its row. Import the v71 legacy row
+before this SQL; the generated `preference_values` upsert has a foreign key and
+will fail if that row is absent. Confirm both keys appear in
+`preferences_check.sh` before treating the seed as applied.
+
+### Parent hand-tracking test
+
+With the SQL seed integrated in the start path:
+
+```powershell
+$serial = "<adb-serial>"
+adb -s $serial root
+adb -s $serial push tracking\preferences_check.sh /data/local/tmp/preferences_check.sh
+adb -s $serial push tracking\handtracking_check.sh /data/local/tmp/handtracking_check.sh
+adb -s $serial shell chmod 0755 /data/local/tmp/preferences_check.sh /data/local/tmp/handtracking_check.sh
+adb -s $serial shell /data/local/tmp/preferences_check.sh
+adb -s $serial shell /data/local/tmp/handtracking_check.sh
+```
+
+Run with the headset worn, display awake, and both hands visible to the tracking
+cameras. The success evidence is a nonzero `frequency_mode`, `camera_fps` and
+frame count in the full `dumpsys tracking` output, valid hand poses, and runtime
+logs changing from `OSSDKTRACKING HANDTRACKING HANDS DISABLED` to
+`OSSDKTRACKING HANDTRACKING HANDS ENABLED`. If only the runtime log changes but
+the daemon stays at zero frames, investigate camera mux/permissions and the
+PAL/legacy data source; do not add guessed properties to the SQL seed.
+Capture those lines with `adb -s $serial logcat -d | Select-String 'OSSDKTRACKING|Tracking Service reports hands|HANDTRACKING'`.
+
+### Controller pairing and input path
+
+The OTA sets `ro.device.feature.tracking.default_controller_type=JEDI` and the
+stock `trackingservice.cfg` enables self-tracked controllers. The vendor
+sensors HIDL has controller-provider methods for paired/advertising controller
+lists and entering/pairing mode. The v71 SettingsPanelApp contains a
+`CONTROLLERS_CONTROLLER_PAIRING` item, and HZOS Shell maps
+`systemux://settings/controllers` to that panel. Use the hosted controller
+settings flow so it can invoke the vendor pairing path. Android Bluetooth must
+also be on; enabling Bluetooth alone is not a Touch pairing operation. The
+stock runtime declares `BLUETOOTH_ADMIN` and reads `Settings.Global.bluetooth_on`;
+the hosted SettingsPanelApp declares `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN`, and
+`BLUETOOTH_PRIVILEGED`. No controller-pairing preference was identified as a
+prerequisite. Do not pair the Touch controllers as generic HID.
+
+Enable Bluetooth and open the hosted controller page with the provided
+on-device helper:
+
+```powershell
+adb -s $serial push tracking\enable_bluetooth_for_pairing.sh /data/local/tmp/enable_bluetooth_for_pairing.sh
+adb -s $serial shell chmod 0755 /data/local/tmp/enable_bluetooth_for_pairing.sh
+adb -s $serial shell /data/local/tmp/enable_bluetooth_for_pairing.sh
+```
+
+In the panel, choose **Pair Controller** and follow its on-screen instructions
+for each Touch controller. Then capture the full Bluetooth state and tracking
+dump to files, inspect the saved files, and watch Linux input while pressing
+each control:
+
+```powershell
+adb -s $serial shell "dumpsys bluetooth_manager > /data/local/tmp/tracking-bluetooth.txt 2>&1"
+adb -s $serial shell "dumpsys tracking > /data/local/tmp/tracking-after-pair.txt 2>&1"
+adb -s $serial shell "grep -iE 'paired|connected|controller|hands|frequency_mode|camera_fps' /data/local/tmp/tracking-after-pair.txt"
+adb -s $serial push tracking\controller_check.sh /data/local/tmp/controller_check.sh
+adb -s $serial shell chmod 0755 /data/local/tmp/controller_check.sh
+adb -s $serial shell /data/local/tmp/controller_check.sh --watch
+```
+
+`dumpsys tracking` must always finish into a file before any filtering; an
+early-closing pipe can send SIGPIPE through the dump service and kill
+`trackingservice`. `tracking/power_gate.sh` now follows the same rule.
+
+The runtime's controller input path is OSSDK tracking data consumed by
+`ServiceInputManager`, then exposed to OpenXR through the active interaction
+profile and action state. `getevent` and `dumpsys input` show Android InputReader
+events only. HZOS Shell can react to its existing virtual evdev's
+`KEY_TAB`/`KEY_ENTER`/`KEY_BACK`; controller pose, trigger, and stick data do
+not become Shell keys unless the vendor stack actually emits those Android
+events. Confirm both paths separately: inspect controller status/pose and
+runtime input logs, then compare with `dumpsys input` and `getevent -lt`. The
+current `com.hzos.flatxr` world card is a pose test, not an OpenXR action-input
+test; action-state verification needs an input-capable client or a runtime
+input dump.
+
+## Scope-correct hand preference seed after headset retest (2026-12-30)
+
+The first headset test disproved the earlier instruction to put both
+`hand_tracking_opt_in=true` and `hand_tracking_enabled=true` in `system.db`.
+The runtime still reported hands disabled because it reads the opt-in from a
+different database file than the one used by that test, then cleared
+`hand_tracking_enabled` when the user-scoped value it saw was false.
+
+The native runtime has direct preference registration paths for
+`hand_tracking_opt_in` and `hand_tracking_enabled`. Its opt-in read has an
+explicit error string, `failed to get initial state for preference
+'hand_tracking_opt_in'`, and the stale-state message is emitted when the
+runtime does not see opt-in. This is a PreferencesService-backed runtime
+preference, not an Android `Settings.Global` value. `hand_tracking_use_iot` is
+also read by the runtime, but selects a tracking backend and is not the
+user-consent gate; leave its stock default. `hand_tracking_opt_in_v20` has no
+direct v2.10 runtime listener in the inspected binary. The consent decision
+timestamp is a separate string preference with user scope (`1`), so an
+optional test of it also belongs in `user0.db`; its presence alone does not
+show that it is required to start the tracker.
+No Android settings-provider value or GK key appeared as the direct opt-in
+source in this runtime path; the hand-related system properties in
+`trackingservice` are backend/data-source selectors with unverified values.
+In the stale-clear branch, the runtime checks the subscribed
+`hand_tracking_enabled` value and calls the opt-in state helper; a false
+opt-in result leads to clearing the enable value. This matches the headset
+log that `hand_tracking_enabled` was cleared after opt-in was reported false.
+
+The scope is the key finding. In the v71 PreferencesService database,
+`hand_tracking_enabled` is boolean, system scope (`0`), while
+`hand_tracking_opt_in` is boolean, crossUser scope (`2`). The v2.10
+PreferencesService resolves system scope from `system.db` and user/crossUser
+scope from the active user's `userN.db`. The runtime therefore reads
+`hand_tracking_opt_in` from `/data/oculus/preferences/db/user0.db`; a true row
+in `system.db` does not opt the user in. `hand_tracking_enabled=true` belongs
+in `system.db`. The optional `multimodal_hands_and_controllers_enabled` key is
+crossUser scope too, so the generator puts it in `user0.db` when
+`--multimodal` is requested. The v71 schema also records the opt-in key as
+owned by `oculus.preferences.service.legacy`; the generated SQL preserves
+that definition and adds read permission for the registered systemdriver UID.
+
+Generate one SQL file that updates both databases (the script is run against
+`system.db` and attaches `user0.db`):
+
+```powershell
+python tracking\gen_tracking_prefs_sql.py --output artifacts\xr\stage\tools\seed_tracking_prefs.sql
+# Optional simultaneous hands/controllers experiment:
+python tracking\gen_tracking_prefs_sql.py --multimodal --output artifacts\xr\stage\tools\seed_tracking_prefs.sql
+# Optional timestamp experiment; use a timestamp captured from the real Hands consent flow:
+python tracking\gen_tracking_prefs_sql.py --consent-time "<captured-value>" --output artifacts\xr\stage\tools\seed_tracking_prefs.sql
+```
+
+The runtime UID package row must already exist, as it does after
+`seed_runtime_prefs.sql`. `enable_handtracking.sh` applies the generated SQL
+only while PreferencesService is stopped. For a manual retest, stop HZXR,
+push the generated SQL and helper, apply the seed, then start HZXR again:
+
+```powershell
+$serial = "<adb-serial>"
+adb -s $serial root
+adb -s $serial shell sh /data/local/tmp/hzxr/tools/hzxr.sh stop
+adb -s $serial push artifacts\xr\stage\tools\seed_tracking_prefs.sql /data/local/tmp/seed_tracking_prefs.sql
+adb -s $serial push tracking\enable_handtracking.sh /data/local/tmp/enable_handtracking.sh
+adb -s $serial push tracking\preferences_check.sh /data/local/tmp/preferences_check.sh
+adb -s $serial shell chmod 0755 /data/local/tmp/enable_handtracking.sh /data/local/tmp/preferences_check.sh
+adb -s $serial shell /data/local/tmp/enable_handtracking.sh /data/local/tmp/seed_tracking_prefs.sql
+adb -s $serial shell sh /data/local/tmp/hzxr/tools/hzxr.sh start
+adb -s $serial shell /data/local/tmp/preferences_check.sh
+```
+
+The current startup path stages this SQL at
+`artifacts/xr/stage/tools/seed_tracking_prefs.sql`; `xr/scripts/hzxr.sh start`
+applies it after the runtime schema seed and before `spawn settingsserver`.
+`tracking/enable_handtracking.sh` is for a manual pre-start apply and refuses
+to write while PreferencesService is active. Do not edit either DB while the
+service is running; it caches values and registers listeners.
+
+The check script prints the schema and current values in both DBs, the
+`hand_tracking_opt_in` permission rows, a full tracking dump captured to a
+file, and logcat lines for the initial-state error / stale clearing. Success
+means `user0.db` says `hand_tracking_opt_in=true`, `system.db` says
+`hand_tracking_enabled=true`, the runtime no longer clears the enable value,
+and its log changes to `HANDS ENABLED`. Then verify `dumpsys tracking` reports
+nonzero `frequency_mode`, `camera_fps`, and advancing frame counts with the
+headset worn and hands visible. If the initial-state error remains, inspect
+the legacy schema and current-user DB path before touching native properties.
+
+Controller input remains a separate pairing path. Turn Bluetooth on with
+`tracking/enable_bluetooth_for_pairing.sh`, open
+`systemux://settings/controllers`, and use the hosted **Pair Controller** flow
+so the vendor pairing API can pair Touch. No tracking preference/GK key was
+identified as a controller-pairing prerequisite. Runtime controller poses and
+buttons flow through OSSDK `ServiceInputManager` into OpenXR actions; Android
+evdev/`dumpsys input` only shows events the vendor stack separately exports
+(the current virtual device exposes Tab/Enter/Back). Confirm Bluetooth
+connection, controller status/pose, OpenXR action state, and Android input
+events as separate evidence.

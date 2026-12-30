@@ -521,3 +521,23 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   /system/product/media/audio on the GSI (root remount rw /), restorecon, sha256 verified 249/249. Default tones resolve to
   replaced rows (Orion->Atria fallback, Argon, Hassium->Timer fallback). Audible playback not listened to; fallback mappings
   remain proposals. HZOS Shell already ships 3 v71 VrShell cues; optional hover/back/launch cues only documented.
+
+- 2026-12-30 (device round 8) - XR 6DoF fixed, dock + v71 Library XR integration, hand-tracking prefs (parent + 4 GPT-6 Luna
+  xhigh agents). (a) MemoryBroker: hzxr_memorybroker hosts IMemoryBrokerService/default from the stock v2.10
+  libmemorybroker.so; xr/stage.py CODE_PATCHES nops TrackingApiSuppressor (0x184ac) and turns the
+  MemoryBroker::getMemoryAllocation tracking-access branch into the normal allocation path (0x10f8c cbnz -> b 0x10e34).
+  FlatXr world mode now logs `head pose in LOCAL flags=0x7/0xf` with a live pose, session state 5, zero `failed to remap`
+  (docs/MEMORYBROKER_FIX.md, docs/MEMORYBROKER_PERMS.md, xr/tools/mb_analysis, xr/tools/mb_perms). (b) Dock/Library:
+  hosted Library lists Quest VR category activities; HZOS Shell shows an HZOS XR pill above the real v71 dock and routes
+  FlatXr launches with world=true; new xr/shim/vrfocus.cpp -> hzxr_vrfocus_shim.so preloaded into hzxr_vrfocusserver lets
+  v71 SystemUX + Library pass the v2.10 VrFocusService permission checks so they survive while the runtime is up.
+  Device-verified with hzxr.sh start running: pill and Library `HZOS Flat XR` tile both launch FlatXr world-locked with
+  flags=0xf, focused session, moving pose (evidence/hzos-dock-xr-shortcut.png, hzos-apps-flatxr-tile.png,
+  hzos-dock-library-with-runtime.png, hzos-apps-flatxr-tile-with-runtime.png, xr-dock-library-*.txt). Commit 7c8814e, 0b03826.
+  (c) Tracking: hand_tracking_opt_in is crossUser scope -> user0.db, hand_tracking_enabled system scope -> system.db;
+  hzxr.sh start applies tracking/gen_tracking_prefs_sql.py's seed before settingsserver opens the DB. Runtime now logs
+  `going to hand mode since no controllers connected` / `Setting pref store signal to Hands expecting response from VROS`,
+  retrying every 5 s; on a static table trackingservice logs `VioInitialization: Skipping: Device is static` (3DoF, not on
+  RuntimeIPC), so hand enabling still needs a worn/moved-headset test. Bluetooth enabled and the hosted Settings
+  Controllers page opened in Shell with the runtime up (evidence/hzos-controllers-panel-with-runtime.png). Commit e0988c1
+  + tracking commit; docs/TRACKING_BRINGUP.md, docs/DOCK_XR_TRACKING.md, docs/XR_BRINGUP.md updated.
