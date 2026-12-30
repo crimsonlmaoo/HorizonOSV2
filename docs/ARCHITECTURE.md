@@ -182,7 +182,7 @@ Key architecture decisions to validate in later phases (recorded as open questio
 | `userdata_gsi` (DSU) | DSU data block device (`dm-*` named `userdata_gsi`) | Legacy formats plain ext4 for bring-up. HZOS keeps test data isolated; FBE is a later hardening item. |
 | `metadata` (`/metadata/gsi/dsu`) | DSU state (`install_status`, `booted`, `one_shot_boot`) | Managed only via `gsi_tool`; never rename the directory. |
 | `misc` | Bootloader control block (first 832 bytes) + slot metadata | Never flash/erase whole partition. Only zero `misc[0:832]` with the proven BCB-fix boot image if stuck. |
-| `sdd` (8:48, 8 MiB) | Unallocated raw space used by legacy diagnostic logger | Legacy diagnostic only; HZOS boot shim keeps optional ring logging for bring-up. |
+| `sdd` (8:48, 8 MiB) | Unallocated raw space used by legacy diagnostic logger | Legacy diagnostic only. The HZOS boot shim drops raw-disk logging; kernel logs go to `ramoops` instead (survival across reset unverified). |
 
 ### 2.3 Legacy shims → HZOS replacements
 
@@ -199,7 +199,7 @@ Key architecture decisions to validate in later phases (recorded as open questio
 | Fake Wi-Fi feature XML | SetupWizard needs a non-null `WifiManager` | Proper device feature declarations; real ODM Wi-Fi HAL bring-up separately. |
 | DeviceLock feature mask | Devicelock APEX crash-loop | Fixed in HZOS product config/build rules. |
 | ADB gadget script + apexd.rc override | GSI adbd path differs from stock | Native AOSP `adbd`/USB init config in HZOS image; legacy script only in GSI mode. |
-| `sdd` raw kernel log ring | Post-mortem kernel logs on stock with no serial | Optional HZOS boot-shim logger; configurable timeout/watchdog. |
+| `sdd` raw kernel log ring | Post-mortem kernel logs on stock with no serial | Dropped in the HZOS boot shim (fixed-offset raw disk writes are too risky); `ramoops` handles kernel logs. Forced reboot timer is off by default and only useful when `boot/init/hzos-boot-ok.rc` is in the system image. |
 
 ---
 
@@ -227,11 +227,27 @@ Key architecture decisions to validate in later phases (recorded as open questio
 
 ### 3.3 Kernel & boot (`kernel/`, `boot/`)
 
-- Build scripts/config fragment for the 4.19.325 source; boot image unpack/repack that preserves
-  Meta's AVB descriptor, footer and `boot_id`; production first-stage overlay shim in
-  `boot/init/`; device tree/DTBO handling.
-- **Interfaces:** outputs kernel `Image`, DTBs/DTBO, boot image in `artifacts/`; boot shim config
-  schema consumed by system image; no dependent on device presence.
+- Build scripts/config fragment for Meta's 4.19.325 source pinned to commit `dba8278b20c9`
+  (matching stock build `52371960014100150`). The stock `oculus_kona_defconfig` +
+  `oculus_hollywood_defconfig` resolve exactly to the kernel's embedded config; the three base
+  DTBs rebuilt from source are byte-identical to stock. **A complete kernel has not been compiled
+  yet** (needs Android clang `r450784e` + missing WSL packages); offline checks passed.
+- `boot/bootimg.py`, `boot/dtbo.py`, `boot/assemble.py`: boot image v2 unpack/repack preserving
+  Meta's AVB0 hash descriptor/footer and `boot_id`; bit-exact reproduction of stock and v130;
+  DTB/DTBO validation. Boot profiles: `gsi` keeps legacy patches (flattened-APEX helper etc.);
+  `hzos` disables flattened-APEX for normally built APEX images. Offline images:
+  `artifacts/boot/hzos-boot-gsi.img`, `hzos-boot-gsi-tracking.img`, `hzos-boot-hzos.img`.
+- `boot/init/`: PID-1 shim that holds init at `exec` with `ptrace` until the overlay finishes
+  (fixing the legacy 17 ms race), applies a text file of settings-driven patches only when root is
+  on `system_gsi`, logs errors without reboot loops, and has an optional deadman timer.
+  **Cmdline limit is 511 bytes** (the boot ID starts at offset 576), not 1088 as in the legacy brief;
+  images use 386 bytes and reject bootloader-owned keys.
+- **Kernel module constraint from drivers workstream:** 27 stock vendor `.ko` files require exact
+  vermagic `4.19.325-cip132-st16-g023a62479ec4` and matching symbol CRCs. `kernel/configs/hzos.config`
+  currently sets `LOCALVERSION="-hzos"`; merge `drivers/hzos-drivers.config` (which restores the stock
+  suffix) after it before staging stock modules, then run `kernel/scripts/check_modules.py`.
+- **Interfaces:** outputs kernel `Image`, `dtbs/*.dtb`, optional `dtbo.img`, boot image in
+  `artifacts/`; boot shim settings via files; no dependency on device presence for offline checks.
 
 ### 3.4 HorizonCompat & identity (`horizon/`, `identity/`)
 

@@ -4,7 +4,8 @@ Base-coding phase (P1), started 2026-12-30 from `H:\HZOSV2` (fork of `H:\Lineage
 Parent/integrator: **DeepSeek V4.1 Flash** (this session). Subagents run in the same working
 copy with **disjoint path ownership**, read `src/fork.md` + `README.md` first, and are under a
 strict **no adb / no fastboot / no USB / no device testing** rule. Nothing is committed or
-pushed by children; the parent reviews and commits locally only.
+pushed by children; the parent reviews, commits locally and pushes to the private GitHub repo
+`origin` = `https://github.com/crimsonlmaoo/HorizonOSV2.git`.
 
 | Workstream | Agent / model | Owned paths | Status |
 |---|---|---|---|
@@ -13,10 +14,10 @@ pushed by children; the parent reviews and commits locally only.
 | HorizonCompat + identity/auth | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `horizon/**`, `identity/**`, `docs/SERVICES.md`, `docs/IDENTITY.md` | Completed (verified by parent) |
 | V70 UI port + HZOS Shell | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `ui/**`, `docs/UI_PORT.md` | Completed (verified by parent) |
 | Device tree + vendor + manifests | Claude Opus 5.6, effort **high** (`claudeAgent`) | `device/**`, `vendor/**`, `manifests/**`, `docs/ANDROID_BUILD.md` | Completed (retry; verified by parent) |
-| Kernel + boot chain | Claude Opus 5.6, effort **high** (`claudeAgent`) | `kernel/**`, `boot/**`, `docs/KERNEL_BOOT.md` | Running |
+| Kernel + boot chain | Claude Opus 5.6, effort **high** (`claudeAgent`) | `kernel/**`, `boot/**`, `docs/KERNEL_BOOT.md` | Completed (verified offline; kernel not yet compiled) |
 | V71 UI + Quest sounds/icons extraction | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `ui/v71-port/**`, `docs/V71_UI_EXTRACTION.md`, `artifacts/v71-ui/**`, `artifacts/ota/**` | Started 2026-12-30 (user request) |
-| Tracking, controllers + hand tracking | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `tracking/**`, `docs/TRACKING.md` | Started 2026-12-30 (user request) |
-| Drivers + kernel module inventory | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `drivers/**`, `docs/DRIVERS.md` | Started 2026-12-30 (user request) |
+| Tracking, controllers + hand tracking | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `tracking/**`, `docs/TRACKING.md` | Completed (offline + GSI health check by parent) |
+| Drivers + kernel module inventory | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `drivers/**`, `docs/DRIVERS.md` | Completed (verified offline) |
 
 Delegation links:
 
@@ -131,7 +132,32 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
      `artifacts/device-tests/hzos-shell-to-settings.png`.
    - GSI v134 logger timeout is 1 hour; device auto-reboots to clean stock after that unless
      booted again.
-4. **Status notes.** `actual_brightness` sysfs read stays 0 on this GSI even while awake and UI is
+4. **Tracking / controllers / hand tracking health check on v134 GSI** (parent, with `tracking/health_check.sh`):
+   - `trackingservice`, `vendor.oculus.sensors-hal-1-0`, `cameraserver` running; `dumpsys tracking`
+     `Engine State: Running`, `Power state: Running`; power gate Binder service present.
+   - Binder tracking services published: `ITrackingService/default`,
+     `IControllerTrackingService/default`, `IHandTrackingService/default`, `IFaceEyeTrackingService/default`,
+     `IHapticsService/default`, `IMemoryBrokerService/native`, `ITrackedObjectService/default`,
+     `ITrackingEnvironment/default`, `ITrackingFidelityModes/default`, `IDomainPowerGate/trackingserver`,
+     `tracking` dump service and `vendor.meta.parfait.IParfaitProvider/*`.
+   - HIDL: `android.hardware.sensors@2.0::ISensors/default` and `vendor.oculus.hardware.sensors@1.0::`
+     `ICameraProvider`, `IControllerProvider`, `IControllerPerceptionProvider`, `IImu`, `IMag`,
+     `IMotionSensorProvider`, `IExternalTimingProvider`, `IZapper` all registered by the ODM sensors HAL.
+   - `dumpsys sensorservice`: 3 h/w sensors (Syncboss Double Tap virtual sensor + Syncboss IMU/accel).
+   - Camera pipeline inside trackingservice: ~30.00 Hz, 114,702 frames, 0 dropped, 0 resets; Android
+     `cameraserver` still reports 0 camera devices (Oculus camera provider is separate from AOSP camera service).
+   - Controller status: `Controller tracking state: Enabled 1, Confident 1`; no primary remotes/controller IMU
+     samples ("Controller may not be connected") in this GSI session; controller/provider interfaces exist.
+   - Hand tracking: `IHandTrackingService/default` present; `trackingservice` maps two 4 KB
+     `/dev/ashmem/HandTrackingStream` regions; layout/decoder still unknown (documented by tracking agent).
+   - `trackinginterface_cli` is NOT at `/system_ext/bin` on the GSI (stock system_ext is mounted at
+     `/dev/claude-sys_ext`, where the binary + `libhzos_orthofit.meta.so` exist). Running
+     `/dev/claude-sys_ext/bin/trackinginterface_cli` with `LD_LIBRARY_PATH=/dev/claude-sys_ext/lib64:/odm/lib64:/vendor/lib64`
+     prints help but segfaults on head/controller JSON queries on this GSI; push/run at own risk.
+     Head pose on v134 is read by the legacy `q2gazepose` memory reader instead.
+   - Raw outputs: `artifacts/device-tests/tracking-health-default.txt`, `tracking-health-inputs.txt`
+     (if present), `tracking-cli-*.txt` (ignored). The `getevent`/input survey was not completed.
+5. **Status notes.** `actual_brightness` sysfs read stays 0 on this GSI even while awake and UI is
    visible (screenshot/framebuffer fine); real problem was display sleep/timeout, now prevented
    while HZOS Shell is foreground. `dumpsys display` still showed 3664x1845 app area while system
    bars were present; Shell immersive hides bars. True v71 UI, sounds/icons, tracking/controllers/
@@ -207,5 +233,33 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   HZOS Shell v0.2 (dual-eye/scaled/keep-awake/working app grid, keep-keystore build fix),
   de-Lineaged the running GSI as far as runtime masking allows, and launched three GPT-6 Luna
   xhigh workstreams: V71 UI/assets extraction, tracking/controllers/hand tracking, and
-  drivers/kernel-module inventory. They are running; kernel/boot Opus workstream is also still
-  running.
+  drivers/kernel-module inventory.
+- 2026-12-30 — Kernel/boot workstream completed: `kernel/` build scripts/config/checkers (pinned
+  Meta commit `dba8278b20c9`; stock defconfigs resolve to embedded config; 3 base DTBs built
+  identical to stock), `boot/` `bootimg.py`/`dtbo.py`/`assemble.py` + `boot/init/` PID-1 ptrace
+  shim, `docs/KERNEL_BOOT.md`; offline boot images in ignored `artifacts/boot/` (`hzos-boot-gsi.img`,
+  `hzos-boot-gsi-tracking.img`, `hzos-boot-hzos.img`) verified against stock/v130; gsi profile
+  keeps legacy behavior, hzos profile disables flattened-APEX; raw `/dev/sdd` log and forced reboot
+  timer dropped (ramoops logging, deadman optional with `boot/init/hzos-boot-ok.rc`); cmdline limit
+  511 bytes; stock kernel has no EROFS (ext4 only). Full kernel compile not run (needs Android
+  clang r450784e + WSL packages). `hzos.py validate` passes including boot/init/kernel tests.
+- 2026-12-30 — Tracking/controllers/hand-tracking workstream completed: `tracking/power_gate.sh`,
+  `tracking/health_check.sh`, `tracking/track_cli.py`, `docs/TRACKING.md`; parent ran health check
+  on the GSI (results in Device-test log). Uses official CLI when present; hand decoder still
+  unknown; controller transport/pairing not yet proven. Follow-up doc update distinguishes
+  built-in Syncboss drivers from the separate `powerstate_mgr.ko` module.
+- 2026-12-30 — Drivers/kernel-module inventory completed: `drivers/inventory_modules.py`,
+  `drivers/inventory/stock-module-inventory.json`, `drivers/vendor-modules.json`,
+  `drivers/hzos-drivers.config`, `docs/DRIVERS.md`. 27 stock `.ko` files (same set/size/SHA in
+  `vendor_ko` and vendor image; vermagic `4.19.325-cip132-st16-g023a62479ec4 SMP preempt mod_unload
+  modversions aarch64`); Wi-Fi/audio modules rely on exact symbol CRCs; SyncBoss/Spectra/dock/USB-PD
+  drivers built in. **Open integration conflict:** `kernel/configs/hzos.config` sets
+  `CONFIG_LOCALVERSION="-hzos"` which would break stock module vermagic; `drivers/hzos-drivers.config`
+  restores the stock suffix and should be merged after `hzos.config` before loading stock modules.
+- 2026-12-30 — **Git/GitHub:** created private repo `crimsonlmaoo/HorizonOSV2` via GitHub API
+  (credential from git credential manager, token never printed); `origin` = its HTTPS URL;
+  first commit `7b6474d` ("HZOS base scaffold, verified HZOS Shell v0.2, and kernel/boot/tracking/
+  drivers/V71 extraction workstreams", 160 files) pushed to `main`. `github` remote still points
+  to the original private `LineageOSPort`; `upstream` is local `H:\LineageOSPort`. Note H: writes
+  were extremely slow during this period, so staging/commit/push used a temporary copy of `.git`
+  on C: then synced back.

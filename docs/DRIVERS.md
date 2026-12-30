@@ -81,7 +81,7 @@ list is expected:
 | Touch/input | No touch-specific module or firmware reference found | Quest tracking/controller input is a sensor/tracking path, not a touchscreen driver. |
 | USB/charging | DWC3, gadget/configfs, Type-C, USB-PD, QPNP USB-PD PHY and Meta USB VDM options are built in | `cdc-acm`, USB serial and USB Ethernet modules are optional functions around the built-in controller. |
 | Wi-Fi/Bluetooth | `QCA_CLD_WLAN=m`, `CNSS_QCA6390=y`, `BT_SLIM_QCA6390=y` | Keep WLAN modular and QCA6390 CNSS/BT built in. No separate Bluetooth `.ko` was found. |
-| Camera | `SPECTRA_CAMERA=y`, `NUM_ATTACHED_CAMERAS=4` | Spectra/camera kernel support is built in; no camera `.ko` was found. |
+| Camera | `SPECTRA_CAMERA=y`, `NUM_ATTACHED_CAMERAS=4`; `drivers/media/platform/msm/` | Spectra/camera kernel support is built in; no camera `.ko` was found. |
 | Tracking/sensors | `SYNCBOSS_SPI`, `SYNCBOSS_NSYNC`, `SYNCBOSS_POWERSTATE`, `SYNCBOSS_TIMESYNC`, `VIRTUAL_SENSOR` are enabled | SyncBoss and virtual-sensor code are built in; there is no `syncboss.ko`. Meta tracking HALs/services remain userspace dependencies. |
 | Charging | `CHARGING_THERMAL_CONTROLLER`, `META_USBVDM`, `META_USBVDM_QTIPD`, `OCULUS_EXTERNAL_BATTERY`, `OCULUS_CHARGING_DOCK` | Hollywood charging and dock paths are built in by the Hollywood defconfig. |
 
