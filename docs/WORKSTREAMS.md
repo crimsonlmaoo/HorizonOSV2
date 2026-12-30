@@ -18,6 +18,9 @@ pushed by children; the parent reviews, commits locally and pushes to the privat
 | V71 UI + Quest sounds/icons extraction | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `ui/v71-port/**`, `docs/V71_UI_EXTRACTION.md`, `artifacts/v71-ui/**`, `artifacts/ota/**` | Completed (priority v71 staging + manifest; verified by parent) |
 | Tracking, controllers + hand tracking | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `tracking/**`, `docs/TRACKING.md` | Completed (offline + GSI health check by parent) |
 | Drivers + kernel module inventory | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `drivers/**`, `docs/DRIVERS.md` | Completed (verified offline) |
+| GSI image surgery + v71 runtime injection (follow-up) | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `image/**`, `docs/IMAGE_SURGERY.md`, `artifacts/gsi/**` | Running |
+| Kernel compile in WSL (follow-up) | Claude Opus 5.6, effort **high** (`claudeAgent`, continued thread) | `kernel/**`, `boot/**`, `docs/KERNEL_BOOT.md` | Running |
+| Current-stock v2.10 extraction + comparison (follow-up) | GPT-6 Luna, reasoningEffort **xhigh** (`codex`, continued thread) | `ui/v71-port/**`, `docs/V71_UI_EXTRACTION.md` | Running |
 
 Delegation links:
 
@@ -29,6 +32,7 @@ Delegation links:
 - [V71 UI + Quest sounds/icons extraction](t3-thread://v2/a89e9096-f3e0-47ab-8adc-fe318da546ad/thread:delegated-task:command%3Amcp%3A94b88750-0594-442e-a0be-8812035c4e92%3Adelegate-task%3A4d380685-80c0-4bca-b60c-838bff25d6b2)
 - [Tracking, controllers + hand tracking scaffold](t3-thread://v2/a89e9096-f3e0-47ab-8adc-fe318da546ad/thread:delegated-task:command%3Amcp%3A94b88750-0594-442e-a0be-8812035c4e92%3Adelegate-task%3Aa6fb0dc3-d50f-49f2-9dcd-2ba3f0e65686)
 - [Quest 2 drivers + kernel module inventory](t3-thread://v2/a89e9096-f3e0-47ab-8adc-fe318da546ad/thread:delegated-task:command%3Amcp%3A94b88750-0594-442e-a0be-8812035c4e92%3Adelegate-task%3Aec1b08b7-4e97-42ae-9536-5702d9fa99cc)
+- [HZOS GSI image surgery + v71 runtime injection](t3-thread://v2/a89e9096-f3e0-47ab-8adc-fe318da546ad/thread:delegated-task:command%3Amcp%3A7fe8b053-6ed6-48e0-862e-6e070b3a756a%3Adelegate-task%3A371ee1eb-f8b1-444f-8ddf-54cb9eebb238)
 
 ## Workstream charters
 
@@ -190,6 +194,20 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   `CONFIG_LOCALVERSION="-cip132-st16-g023a62479ec4"` and disables `LOCALVERSION_AUTO` (matching
   `drivers/hzos-drivers.config` and the 27 stock vendor modules' vermagic). `docs/KERNEL_BOOT.md`,
   `docs/ARCHITECTURE.md`, `docs/DRIVERS.md` updated; `hzos.py validate` still passes.
+
+- 2026-12-30 — **Follow-up wave started (user said "get started, utilize sub agents again"):**
+  (a) GPT-6 Luna xhigh — GSI image surgery + v71 runtime injection: modify an ext4 GSI image to
+  preinstall HZOS Shell as a system app, remove Lineage user-facing apps in-image, inject v71
+  sounds/bootanimation and Oculus framework jars/permissions from stock `system_ext` so VrShell
+  can resolve `com.oculus.os.*`; owns `image/**`, `docs/IMAGE_SURGERY.md`.
+  (b) Claude Opus 5.6 high (continued kernel thread) — actually compile the kernel in WSL root
+  (apt packages/toolchain), verify config/KMI/modules and write outputs to `artifacts/kernel/`.
+  (c) GPT-6 Luna xhigh (continued V71 thread) — extract current-stock v2.10 OTA partitions, stage
+  its UI manifest, compare with v71 and report Meta's newer features/assets.
+  Parent added `tools/device/install_gsi.py` + README for safe one-shot DSU install + temporary
+  `fastboot boot` of a modified GSI; no device run yet.
+  WSL probe: Ubuntu 26.04 WSL2, 952 GB free on `/`, `/home/user` exists, `debugfs`/`e2fsck`/
+  `mke2fs`/python3 installed; `sudo` needs password but `wsl -u root -e bash -lc '...'` is root.
 
 ## Integration contract
 
