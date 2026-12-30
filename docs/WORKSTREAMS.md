@@ -15,7 +15,7 @@ pushed by children; the parent reviews, commits locally and pushes to the privat
 | V70 UI port + HZOS Shell | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `ui/**`, `docs/UI_PORT.md` | Completed (verified by parent) |
 | Device tree + vendor + manifests | Claude Opus 5.6, effort **high** (`claudeAgent`) | `device/**`, `vendor/**`, `manifests/**`, `docs/ANDROID_BUILD.md` | Completed (retry; verified by parent) |
 | Kernel + boot chain | Claude Opus 5.6, effort **high** (`claudeAgent`) | `kernel/**`, `boot/**`, `docs/KERNEL_BOOT.md` | Completed (verified offline; kernel not yet compiled) |
-| V71 UI + Quest sounds/icons extraction | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `ui/v71-port/**`, `docs/V71_UI_EXTRACTION.md`, `artifacts/v71-ui/**`, `artifacts/ota/**` | Started 2026-12-30 (user request) |
+| V71 UI + Quest sounds/icons extraction | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `ui/v71-port/**`, `docs/V71_UI_EXTRACTION.md`, `artifacts/v71-ui/**`, `artifacts/ota/**` | Completed (priority v71 staging + manifest; verified by parent) |
 | Tracking, controllers + hand tracking | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `tracking/**`, `docs/TRACKING.md` | Completed (offline + GSI health check by parent) |
 | Drivers + kernel module inventory | GPT-6 Luna, reasoningEffort **xhigh** (`codex`) | `drivers/**`, `docs/DRIVERS.md` | Completed (verified offline) |
 
@@ -162,6 +162,29 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
    while HZOS Shell is foreground. `dumpsys display` still showed 3664x1845 app area while system
    bars were present; Shell immersive hides bars. True v71 UI, sounds/icons, tracking/controllers/
    hand tracking and driver/kernel work are delegated to the three new workstreams above.
+
+- 2026-12-30 — **V71 UI extraction completed (priority staging)**: `artifacts/ota/q2_51203760112800150.zip`
+  verified (SHA-256 `157f6b...e82e`), five partitions extracted; `ui/v71-port/extract_v71_ui.py`
+  (+ `update_native_manifest.py`, `list_ui_assets.py`, `compare_ui_manifests.py`,
+  `test_extract_v71_ui.py`) produced `artifacts/v71-ui/51203760112800150/manifest.json`
+  (5,743,270 bytes; 7,588 files / 1,224,988,967 bytes; 71 of 95 APK candidates staged, 24 omitted
+  paths listed). Highlights: 69 whole APKs + 2 overlays (incl. `VrShell.apk` `com.oculus.vrshell`,
+  `VrDriver.apk` `com.oculus.systemdriver`, `Guardian`, `Horizon`, `Metacam`, `VrLockscreen`,
+  `MetaSystemUI`, `Settings`, `SettingsPanelApp`, `LibraryPanelApp`, `ShellEnv`), 51 standalone
+  audio files (9 alarms, 10 notifications, 12 ringtones, 20 UI sounds incl. keypress/lock/unlock/
+  camera/charging) + 96 APK-contained audio, 5,944 icon/drawable resources, 215 fonts, 16
+  environment/model assets, 929 APK-contained + 266 partition native libraries; 7 unmatched
+  `DT_NEEDED` entries (e.g. `libandroidicu.so`). Current-stock v2.10 OTA downloaded & SHA-verified
+  (1,101,526,960 bytes) but not extracted/compared. Five synthetic tests pass; full `hzos.py
+  validate` passes. Local artifacts remain ignored; no proprietary files committed.
+- 2026-12-30 — **VrShell GSI test (parent):** stock OTA `VrShell.apk` raw install fails
+  `INSTALL_PARSE_FAILED_NO_CERTIFICATES` (v2 signing block missing; `META-INF/IMPORTED.SF`
+  present); locally re-signed copy installs on the GSI, but `MainActivity` / `ShellHomeUXActivity`
+  crash with `NoClassDefFoundError: Lcom/oculus/os/PreferencesManager;` (Oculus OS framework jars
+  absent from classpath). Uninstalled; HZOS Shell remained home. Stock `system_ext/framework` has
+  `com.oculus.os.platform.jar`, `ocui.jar`, `oculus-system-services.jar`, `vros-framework.jar` —
+  must be integrated into the HZOS system image with Oculus system services/runtime, not
+  side-loaded. Details in `docs/V71_UI_EXTRACTION.md`.
 
 ## Integration contract
 

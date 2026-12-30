@@ -140,9 +140,19 @@ the base-coding flow.
     real requires the HZOS system image rather than runtime masking.
   - Evidence: [evidence/hzos-shell-v0.2-dualeye.png](evidence/hzos-shell-v0.2-dualeye.png) and
     `artifacts/device-tests/` (ignored). Details in [docs/WORKSTREAMS.md](docs/WORKSTREAMS.md).
-- **In progress (subagents):** kernel/boot build + AVB-safe repack + first-stage shim; v71 OTA
-  download/extraction of the real v71 UI, Quest sounds and icons; tracking/controllers/hand
-  tracking scaffold; drivers/kernel-module inventory.
-- **Not yet done:** HZOS AOSP system image build, booting a kernel built by HZOS, real v71 UI
-  integration, Quest sound/icon integration, controllers/hand tracking bring-up, attestation/auth
+- **Workstreams completed (offline/artifacts):** kernel/boot build + AVB-safe repack + first-stage
+  shim; tracking/controllers/hand-tracking scaffold; drivers/kernel-module inventory; and the v71
+  OTA extraction (priority staging: 71 APKs incl. `VrShell`, 51 standalone sounds + 96 APK sounds,
+  5,944 icons/drawables, 215 fonts, 216 native libraries; 7,588 files / 1.22 GB local artifacts;
+  manifest `artifacts/v71-ui/51203760112800150/manifest.json`; see `docs/V71_UI_EXTRACTION.md` and
+  `docs/WORKSTREAMS.md`). Current-stock v2.10 OTA is downloaded/verified but not extracted/compared.
+- **v71 VrShell on the GSI:** raw OTA APK is missing its v2 signature block; a locally re-signed
+  copy installs as a user app but crashes at launch with missing
+  `com.oculus.os.PreferencesManager`. Stock `system_ext/framework/{com.oculus.os.platform.jar,
+  ocui.jar,oculus-system-services.jar,vros-framework.jar}` and Oculus system services must be
+  integrated into the HZOS system image rather than side-loaded. HZOS Shell v0.2 stays as the
+  de-Lineaged placeholder home until then.
+- **Not yet done:** HZOS AOSP system image build, compiling and booting the HZOS kernel, real
+  v71 UI/runtime integration (Oculus framework jars/services/compositor), wiring Quest
+  sounds/icons into a distributable HZOS UI, controllers/hand tracking bring-up, attestation/auth
   validation, driver/HAL bring-up beyond the legacy v134 tracking base.

@@ -38,6 +38,7 @@ UI_TOKENS = (
     "com.oculus", "oculus", "vrshell", "vrguardian", "vrlockscreen", "metacam",
     "horizon", "systemui", "launcher", "settings", "trackingfidelity", "runtime",
     "platform.providers", "platformprovider", "keyboard", "guardian", "vrservice",
+    "systemdriver", "vrdriver", "permissioncontroller", "shell",
 )
 PLATFORM_LIBS = {
     "libandroid.so", "libc.so", "libdl.so", "libEGL.so", "libGLESv1_CM.so",
@@ -72,7 +73,7 @@ def component_for(path: str, package: str | None = None) -> str:
         return "metacam"
     if "vrruntimeservice" in value or "runtime" in value or "vrapi" in value:
         return "vr-runtime"
-    if "systemdriver" in value or "system-driver" in value:
+    if "systemdriver" in value or "system-driver" in value or "vrdriver" in value:
         return "systemdriver"
     if "trackingfidelity" in value or "tracking.fidelity" in value:
         return "tracking-fidelity"
@@ -100,6 +101,17 @@ def is_ui_apk(path: str) -> bool:
         return True
     # Privileged apps contain the stock UI and platform-facing Quest services.
     if "priv-app" in parts:
+        return True
+    return any(token in folded for token in UI_TOKENS)
+
+
+def is_priority_apk(path: str) -> bool:
+    folded = path.casefold().replace("\\", "/")
+    parts = folded.split("/")
+    if "overlay" in parts or "framework-res.apk" in folded or "framework-res__" in folded:
+        return True
+    partition = parts[0] if parts else ""
+    if partition in {"system_ext", "product"} and any(part in {"app", "priv-app"} for part in parts):
         return True
     return any(token in folded for token in UI_TOKENS)
 
@@ -227,29 +239,43 @@ def apk_assets(apk_path: Path, source_path: str, dest: Path, component: str,
 
 
 def resolve_native_dependencies(source, apk_paths: list[str], vendor_reader, paths_by_name: dict[str, list[str]]) -> tuple[set[str], list[dict]]:
-    """Find ELF DT_NEEDED libraries used by embedded APK libraries, then close transitively."""
+    """Find ELF DT_NEEDED libraries and resolve APK-local libraries before partition files."""
     requested: list[tuple[str, str]] = []
+    embedded_by_apk: dict[str, dict[str, tuple[str, object]]] = {}
     for apk_path in apk_paths:
         try:
             data = source.read(apk_path)
             with zipfile.ZipFile(__import__("io").BytesIO(data)) as archive:
+                local_libraries = embedded_by_apk.setdefault(apk_path, {})
                 for info in archive.infolist():
                     if info.is_dir() or not info.filename.casefold().endswith(".so"):
                         continue
                     libdata = archive.read(info)
                     elf = vendor_reader.parse_elf(libdata) if len(libdata) >= 64 else None
                     if elf and elf.is_android:
+                        local_libraries.setdefault(PurePosixPath(info.filename).name, (info.filename, elf))
                         requested.extend((apk_path, name) for name in elf.needed)
         except (OSError, zipfile.BadZipFile, KeyError):
             continue
 
     pending = list(requested)
     found: set[str] = set()
+    processed_embedded: set[tuple[str, str]] = set()
     evidence: list[dict] = []
     while pending:
         requester, libname = pending.pop()
         if libname in PLATFORM_LIBS:
             evidence.append({"requester": requester, "needed": libname, "resolution": "Android platform library"})
+            continue
+        local = embedded_by_apk.get(requester, {}).get(libname)
+        if local:
+            member, elf = local
+            evidence.append({"requester": requester, "needed": libname,
+                             "resolution": f"embedded in same APK: {requester}!/{member}"})
+            marker = (requester, member)
+            if marker not in processed_embedded:
+                processed_embedded.add(marker)
+                pending.extend((requester, needed) for needed in elf.needed)
             continue
         candidates = paths_by_name.get(libname, [])
         requester_partition = requester.split("/", 1)[0]
@@ -301,6 +327,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, help="output directory under artifacts/v71-ui (default: <build>)")
     parser.add_argument("--skip-apk-members", action="store_true",
                         help="skip extracting APK-contained sounds/icons/models (APKs are still staged)")
+    parser.add_argument("--priority-only", action="store_true",
+                        help="stage core Quest/system UI APKs plus all external sounds/assets; record omitted candidates")
     args = parser.parse_args(argv)
     source_root = args.source.expanduser().resolve()
     output = safe_output(args.output or (REPO / "artifacts" / "v71-ui" / args.build))
@@ -319,8 +347,11 @@ def main(argv: list[str] | None = None) -> int:
                 all_paths.extend(partition_paths)
                 print(f"  found {len(partition_paths)} files", flush=True)
             all_paths.sort()
-            apk_paths = [path for path in all_paths if path.casefold().endswith(".apk") and is_ui_apk(path)]
-            print(f"Found {len(apk_paths)} UI/service/overlay APK candidates across {len(source.trees)} partitions", flush=True)
+            all_apk_candidates = [path for path in all_paths if path.casefold().endswith(".apk") and is_ui_apk(path)]
+            apk_paths = ([path for path in all_apk_candidates if is_priority_apk(path)]
+                         if args.priority_only else all_apk_candidates)
+            omitted_apks = sorted(set(all_apk_candidates) - set(apk_paths))
+            print(f"Found {len(all_apk_candidates)} UI/service/overlay APK candidates; staging {len(apk_paths)} across {len(source.trees)} partitions", flush=True)
             # Build a basename index for dependency closure, without materializing the files.
             libs_by_name: dict[str, list[str]] = {}
             for path in all_paths:
@@ -378,7 +409,7 @@ def main(argv: list[str] | None = None) -> int:
                 # Also include recognizable Meta/VR native libraries loaded dynamically by stock apps.
                 named_libs = {
                     path for path in all_paths if PurePosixPath(path).name.casefold().endswith(".so")
-                    and re.search(r"oculus|horizon|vrapi|vrapi|guardian|tracking|composer|metacam|vrservice",
+                    and re.search(r"oculus|horizon|vrapi|guardian|tracking|composer|metacam|vrservice|vrdriver|systemdriver|vrruntime",
                                   PurePosixPath(path).name.casefold())
                 }
                 for source_path in sorted(dependencies | named_libs):
@@ -414,6 +445,12 @@ def main(argv: list[str] | None = None) -> int:
                 "android_version": android_version,
                 "source_root": str(source_root),
                 "generated_by": str(Path(__file__).resolve()),
+                "coverage": {
+                    "mode": "priority-only" if args.priority_only else "all-candidates",
+                    "candidate_apk_count": len(all_apk_candidates),
+                    "staged_apk_count": len(apk_paths),
+                    "omitted_apk_paths": omitted_apks,
+                },
                 "files": records,
                 "packages": packages,
                 "native_dependency_resolution": dependency_evidence,
