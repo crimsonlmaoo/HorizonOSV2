@@ -27,6 +27,12 @@ public final class CmsHost {
     private static final String PACKAGE = "com.oculus.os.cm";
     private static final String APPLICATION = PACKAGE + ".HeadsetApplication";
     private static final String LIBRARY = "cmsservice-headset";
+    /**
+     * GSI APEX libraries that stock Meta's flattened /system/lib64 makes reachable automatically. They cannot be
+     * loaded under their own names from LD_LIBRARY_PATH (app_process itself breaks if libnativehelper.so is found
+     * there), so they are staged renamed under hzlibs and loaded into this class loader's namespace before CMS.
+     */
+    private static final String[] PRELOAD = {"libnativehelper-hzos.so", "libdl_android-hzos.so"};
     /** libcmsservice-headset.so updates the controller firmware on its own unless this is true. */
     private static final String GUARD = "persist.ovr.skipctrlfwupdate";
     private static final int TARGET_SDK = 34;
@@ -57,6 +63,7 @@ public final class CmsHost {
 
         // Nothing above or in here may touch a com.oculus.os.cm class: HeadsetApplication.<clinit> loads the library.
         requireGuard();
+        preloadRuntimeLibraries(libDir);
 
         // ActivityThread's field initializers bind its handler and executor to the current looper.
         Looper.prepareMainLooper();
@@ -69,7 +76,8 @@ public final class CmsHost {
         log("LoadedApk ready");
 
         Context context = createContext(thread, loadedApk);
-        log("context ready: package " + context.getPackageName() + ", bool/config_P2pEventsToTelemetry = 0x"
+        log("context ready: package " + context.getPackageName() + ", op package " + context.getOpPackageName()
+                + ", bool/config_P2pEventsToTelemetry = 0x"
                 + Integer.toHexString(context.getResources().getIdentifier("config_P2pEventsToTelemetry", "bool",
                 context.getPackageName())));
 
@@ -105,6 +113,23 @@ public final class CmsHost {
         if (!"true".equals(value)) {
             refuse("refusing to start: " + GUARD + " must be set to true before CMSHeadset is loaded, otherwise it may"
                     + " update the controller firmware");
+        }
+    }
+
+    /**
+     * libhzos.meta.so needs libnativehelper.so and libvndksupport.so needs libdl_android.so. On this GSI both live in
+     * APEX directories that the class loader linker namespace cannot read; loading staged renamed copies with
+     * System.load() registers their SONAMEs in that namespace so DT_NEEDED lookup of libcmsservice-headset.so succeeds.
+     */
+    private static void preloadRuntimeLibraries(String libDir) {
+        if (libDir == null || libDir.isEmpty()) {
+            refuse("missing libDir for staged runtime libraries " + String.join(", ", PRELOAD));
+        }
+        for (String name : PRELOAD) {
+            File library = new File(libDir, name);
+            if (!library.isFile()) refuse("missing staged runtime library: " + library);
+            System.load(library.getAbsolutePath());
+            log("preloaded " + library);
         }
     }
 
@@ -158,9 +183,9 @@ public final class CmsHost {
     }
 
     private static Context createContext(Object thread, Object loadedApk) throws Exception {
-        Method create = method(Class.forName("android.app.ContextImpl"), "createAppContext", thread.getClass(),
-                loadedApk.getClass());
-        Context context = (Context) invoke(create, null, thread, loadedApk);
+        // The op package is the platform name for our uid ("root"), not the uninstalled APK package, so AppOpsService
+        // checkPackage() calls from ConnectivityService and WifiServiceImpl accept it (docs/CMS_IDENTITY_COMPAT.md).
+        Context context = CmsCompat.createAppContext(thread, loadedApk);
         // ResourcesManager only logs an APK it cannot open and returns null.
         Resources resources = context.getResources();
         if (resources == null) throw new IllegalStateException("no resources, see logcat for ResourcesManager");

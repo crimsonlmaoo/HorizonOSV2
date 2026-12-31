@@ -107,6 +107,17 @@ CMS_LIBS = (
     "vendor.meta.hardware.health-V1-ndk.so",
     "vendor.oculus.hardware.maintenanceboot-V1-ndk.so",
 )
+# Stock Meta's system images flatten APEX libraries into /system/lib64 where any app namespace can find them. The
+# Lineage GSI keeps them in APEX directories the classloader namespace cannot read, so stage copies from the GSI:
+# - libstatssocket.so is a DT_NEEDED of the staged Meta telemetry libraries; its real name resolves on LD_LIBRARY_PATH.
+# - libnativehelper.so (libhzos.meta.so) and libdl_android.so (libvndksupport.so) cannot sit under their own names in
+#   hzlibs (app_process breaks when it finds libnativehelper.so on LD_LIBRARY_PATH); CmsHost System.load()s them as
+#   these renamed files before any CMS class loads.
+GSI_HZLIBS = {
+    "libnativehelper.so": "libnativehelper-hzos.so",
+    "libdl_android.so": "libdl_android-hzos.so",
+    "libstatssocket.so": "libstatssocket.so",
+}
 CONFIG = ("system/system/etc/device_props.json", "system/system/etc/display.conf")
 FRAMEWORK_JARS = ("com.oculus.os.platform.jar", "hzos-framework.jar")
 SHIM, FMQ, STOCK_OSNDK = "log.so", "fmq.so", "lazy.so"  # suffixes of liblog.so, libfmq.so, libosndk.lazy.so
@@ -318,6 +329,19 @@ def build_libs():
             write(hzlibs / name, data)
             continue
         write(tree / ("bin" if name in DAEMONS.values() else "lib64") / name, data)
+    for source, target in GSI_HZLIBS.items():
+        path = gsi.paths.get(source)
+        if path is None:
+            raise SystemExit(f"GSI library missing: {source}")
+        data = b"".join(gsi.image.chunks(path))
+        if source == "libdl_android.so":
+            # /system/lib64/ld-android.so on the GSI is a stub whose __loader_android_* exports are `brk #1`.
+            # Loading libdl_android.so in the classloader namespace pulls that stub in as its DT_NEEDED, and
+            # the stub then shadows the real linker symbols that libossdk resolves with dlsym(RTLD_DEFAULT, ...),
+            # crashing CMS in OSSDK::internal::Loader::loadModule(). Without the entry the weak __loader_* refs
+            # bind to the real linker (or stay null, and libossdk falls back to a plain dlopen).
+            data = elfpatch.remove_needed(data, "ld-android.so")
+        write(hzlibs / target, data)
     compile_native([HERE / "shim/osndk_surface.cpp"], tree / "lib64/libosndk.lazy.so", "-Wl,-soname,libosndk.lazy.so",
                    "-Wl,--unresolved-symbols=ignore-all", "-Wl,--no-as-needed", tree / "lib64" / STOCK_OSNDK, "-llog",
                    "-lnativewindow", needed_stubs("libgui.so"), needed_stubs("libutils.so"))

@@ -33,8 +33,9 @@ assets unchanged) this rebuilds two userspace files:
    namespace for early boot.
 
 The staged init rc (claude-apexd-v114.rc) is adjusted so `apexd-snapshotde`
-runs the real apexd (/dev/claude-real-apexd --snapshotde) and `apexd` no longer
-declares `interface aidl apexservice` (the real apexd registers it).
+runs the real apexd (/dev/claude-real-apexd --snapshotde). `apexd` keeps
+`interface aidl apexservice`, as in AOSP: apexd exits when idle and servicemanager
+restarts it through that line. The helper then execs the real apexd directly.
 
 Tested result (2026-12-30): GSI boots to sys.boot_completed=1 in ~22 s with
 HZOS Shell as HOME, all four Oculus framework jars visible, and a re-signed
@@ -101,6 +102,14 @@ HELPER_NEW_MAIN = '''int main(int argc, char **argv) {
   int bootstrap = (argc > 1 && argv[1] && strcmp(argv[1], "--bootstrap") == 0);
   if (argc > 1 && argv[1] && strcmp(argv[1], "--snapshotde") == 0) return 0;
   klog("entered main hzos apex helper", bootstrap ? 1 : 0, 0);
+  /* On-demand restart after boot: the APEXes are mounted, only the binder service is needed. */
+  char status[PROP_VALUE_MAX] = {0};
+  __system_property_get("apexd.status", status);
+  if (!bootstrap && (!strcmp(status, "activated") || !strcmp(status, "ready"))) {
+    execl("/dev/claude-real-apexd", "apexd", (char*)NULL);
+    klog("exec real apexd failed", errno, 0);
+    return 1;
+  }
   if (!bootstrap) g_skip_compressed = 1;
   setup_apexes();
   mask_devicelock_feature();
@@ -129,7 +138,15 @@ def patch_tls_align(data: bytes) -> bytes:
     return bytes(b)
 
 
+WIFI_FEATURE = r'"    <feature name=\"android.hardware.wifi\" />\n"'
+WIFI_DIRECT_FEATURE = r'"    <feature name=\"android.hardware.wifi.direct\" />\n"'
+
+
 def patch_compat(text: str) -> str:
+    if WIFI_DIRECT_FEATURE not in text:
+        if text.count(WIFI_FEATURE) != 1:
+            raise SystemExit("compat.c wifi feature line not found exactly once")
+        text = text.replace(WIFI_FEATURE, WIFI_FEATURE + " " + WIFI_DIRECT_FEATURE, 1)
     anchor = '''      fsync(out); close(out); chmod("dev/claude-apex-setup", 0755);
       compat_note("dev/claude-apex-setup staged OK", access("dev/claude-apex-setup", X_OK));
     } else compat_note("dev/claude-apex-setup open failed", errno);
@@ -164,11 +181,10 @@ def patch_helper(text: str) -> str:
 def patch_rc(data: bytes) -> bytes:
     old_snap = b"service apexd-snapshotde /system/bin/apexd --snapshotde"
     new_snap = b"service apexd-snapshotde /dev/claude-real-apexd --snapshotde"
-    old_iface = b"service apexd /system/bin/apexd\n    interface aidl apexservice\n"
-    new_iface = b"service apexd /system/bin/apexd\n"
-    if data.count(old_snap) != 1 or data.count(old_iface) != 1:
+    iface = b"service apexd /system/bin/apexd\n    interface aidl apexservice\n"
+    if data.count(old_snap) != 1 or data.count(iface) != 1:
         raise SystemExit("claude-apexd-v114.rc anchors not found exactly once")
-    return data.replace(old_snap, new_snap).replace(old_iface, new_iface)
+    return data.replace(old_snap, new_snap)
 
 
 def main(argv=None) -> int:

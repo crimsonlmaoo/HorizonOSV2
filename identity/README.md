@@ -42,6 +42,54 @@ adapter or claim a TEE path based only on a service name.
   on the stock service declarations. Reconcile them with the complete merged
   device tree before integration.
 
+## Implementation status (offline, 2026-12-31)
+
+- `tools/verify_attestation.py` is a standard-library-only verifier for
+  caller-supplied PEM/DER Android Key Attestation certificate chains and a
+  caller-supplied trusted root. It checks certificate signatures and validity,
+  CA/key-usage/path-length constraints, the Android extension challenge, and
+  `attestationSecurityLevel` (`TEE` or `StrongBox`). Supported certificate
+  signatures are RSA PKCS#1 v1.5 with SHA-256/384/512 and ECDSA on P-256/P-384
+  with SHA-256/384/512. Unsupported algorithms and critical extensions fail
+  closed. It does not perform revocation checking or full general-purpose PKIX
+  policy processing; callers must authenticate the root out of band.
+- The report preserves `verifiedBootKey`, `deviceLocked`, numeric and named
+  `verifiedBootState`, `bootloaderState`, and optional `verifiedBootHash` as
+  present in the TEE-enforced RootOfTrust. A valid unlocked/unverified result
+  has `locked_device_requirement_passed == False`; the state is never changed
+  to appear locked or verified.
+- This verifies Android Key Attestation only. It does not verify a Meta
+  DeviceAuth token, account session, OAuth provider, Play Integrity result, or
+  Meta backend acceptance.
+- `BrowserOAuthPkceFlow` uses a 32-byte random state and verifier, S256 PKCE,
+  constant-time state comparison, one-use pending records, and a 10-minute
+  expiry. It now rejects duplicate state/code/error parameters and callback
+  fragments, and the request rejects URL user information and fragments. The
+  class is OAuth authorization-code plumbing; it does not implement OIDC nonce
+  or ID-token validation. An OIDC provider adapter must add and validate nonce
+  before trusting an ID token. The host app remains responsible for verified
+  App Links, its exported intent boundary, and provider/client registration.
+- Review of `TokenVault` found app-private SharedPreferences plus AES-GCM with
+  a non-exportable AndroidKeyStore wrapping key and record-name AAD; no token,
+  code, verifier, or credential logging is present. The platform security
+  level and app-private storage do not establish hardware provisioning, backup
+  policy, or a trusted TEE on the target.
+- Python tests generate synthetic P-256 certificates and an Android attestation
+  extension in memory using test-only private scalars. They contain no real
+  device certificate or key. The Java code has not been validated on Android,
+  and no target-device or Meta backend result is claimed.
+
+Exact offline test commands from the repository root:
+
+```powershell
+python -u -X utf8 -m unittest discover -s identity\tests -p 'test_*.py' -v
+python -u -X utf8 hzos.py validate
+```
+
+The first command runs the seven focused synthetic-certificate tests. The second
+runs repository syntax checks and all discovered offline unit-test groups; it
+does not contact a device or network.
+
 ## Platform path
 
 1. Preserve the stock QTI Keymaster 4.1 and Gatekeeper 1.0 services and their

@@ -42,7 +42,7 @@ In `/etc/hzos/boot.cfg`, or on the kernel command line as `androidboot.hzos.<key
 | `sensors` | `stock`, `shim`, `stub` | `stock` | Stock HAL as is, with the preloaded libraries it needs, or replaced by no sensors |
 | `tracking` | `0`, `1` | `1` | `0` removes `trackingservice` |
 | `vendor_wifi` | `0`, `1` | `1` | `0` removes the Oculus Wi-Fi HAL |
-| `wifi_feature` | `0`, `1` | `0` | Declare `android.hardware.wifi` (GSI only) |
+| `wifi_feature` | `0`, `1` | `0` | Declare `android.hardware.wifi` and `android.hardware.wifi.direct` (GSI only) |
 | `vendor_policy` | `stock`, `compat` | `stock` | `compat` uses patched vendor SELinux CIL files |
 | `vendor_fixups` | `0`, `1` | `1` | Zygote, SurfaceFlinger, BoringSSL and adbd init fixes |
 | `apex_helper` | `0`, `1` | `0` | Legacy flattened-APEX helper (GSI only). HZOS images have regular `.apex` files. |

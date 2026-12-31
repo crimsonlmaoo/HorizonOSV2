@@ -155,6 +155,58 @@ The v2.10 VrShell’s `HomeActivity` is a different route: runtime notes say tha
 5. **Add ground/dome geometry only from verified scene data.** If the Clay payload can be parsed under the current runtime, map its scene/material assets and reproduce the horizon/floor. Otherwise create an HZOS-owned fallback scene with documented dimensions and material behavior. Keep the remake’s 30° hinged-window and dock pose values labeled as reference values until stock measurements are available.
 6. **Keep assets local and provenance-pinned.** Continue to source from `51203760112800150`; place generated builds in ignored artifact/build directories. Do not add proprietary APKs, extracted binaries or images to tracked source.
 
+## Implementation status: FlatXR panorama underlay
+
+Implemented offline on 2026-12-31 in FlatXR shell mode. `ui/hzos-shell/build.py` continues to extract
+`ShellEnv.apk!/assets/skybox1.jpg` from the ignored v71 UI artifact tree into the ignored HZOS Shell APK
+build output. FlatXR reads the generated `hzos_environment` raw resource from the installed
+`org.hzos.shell` package, downsamples it to at most 2048x1024, and uploads it as an equirectangular
+texture. No panorama, APK, or extracted proprietary asset was added to tracked source.
+
+When the runtime advertises `XR_KHR_composition_layer_equirect`, FlatXR enables and submits an
+OpenXR equirect layer. If the extension is unavailable or its swapchain cannot be created, FlatXR
+renders a GLES equirect panorama into two per-eye projection swapchains (capped at 1024x1024 to limit
+fallback render-target memory) using each eye's located pose and FOV. The image wraps horizontally and
+clamps at the poles. The panorama is oriented to the
+first valid head yaw in OpenXR LOCAL space; panel, dock, and app quads remain world-locked and are
+submitted after the environment layer. Their rounded transparent corners blend over the panorama.
+This path runs only for `--ez shell true`; flat, desktop, and non-shell world modes keep their prior
+renderers. Set `debug.hzos.xr.env=0` **before launch** to disable the underlay; FlatXR logs whether it
+was disabled, loaded, or which render path it selected. A missing Shell resource leaves the XR
+widgets running and logs that the environment is unavailable.
+
+Offline build and verification on this host:
+
+```powershell
+python -X utf8 ui/hzos-shell/build.py
+python -X utf8 xr/stage.py apks
+python -m unittest discover -s ui/hzos-shell/tests -v
+python -m unittest discover -s xr/tests -v
+```
+
+The Shell APK build included `res/raw/hzos_environment.jpg` (1,095,796 bytes), and the staged
+FlatXr APK included `lib/arm64-v8a/libflatxr.so`. `xr/stage.py apks` completed with exit code 0,
+including the native NDK compile with `-Wall -Werror`; all 11 HZOS Shell tests and 9 XR stage tests
+passed. The runtime appearance and frame timing have not been checked on a headset.
+
+Parent device-test checklist (one-shot DSU workflow only):
+
+1. Install the newly built HZOS Shell and FlatXr APKs, then launch FlatXR shell mode. Confirm the log
+   reports the local panorama loaded, the selected OpenXR equirect or GLES per-eye path, and the
+   initial LOCAL yaw anchor.
+2. Turn through a full 360 degrees, including back to the starting direction. Check for a longitude
+   seam, black gaps, upside-down poles, or a sudden orientation jump. Check behind the panel and dock,
+   including their rounded transparent corners, and confirm the UI remains legible and interactive.
+3. Move and turn after anchoring. Confirm the environment stays world-locked in LOCAL space while the
+   panel, dock, and app windows retain their existing poses and gaze hit testing/click/drag behavior.
+4. Set `debug.hzos.xr.env=0` before launching FlatXR. Confirm the explicit disabled log, no panorama
+   layer, and working widgets; clear the property and relaunch to confirm the default path returns.
+5. Review the logged `GL_MAX_TEXTURE_SIZE`, GLES errors, compositor frame timing, and memory use with
+   the 2048x1024 source texture and actual per-eye swapchain image count.
+   If the runtime advertises the equirect extension, verify the equirect log and the panorama still
+   covers the entire view. If `org.hzos.shell` lacks the generated resource, verify FlatXR logs the
+   missing asset and the panel/dock still run.
+
 ## Offline validation plan
 
 These are proposed checks; this document did not run a build or tests.

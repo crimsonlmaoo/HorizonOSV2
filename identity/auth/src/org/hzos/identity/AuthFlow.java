@@ -28,14 +28,18 @@ public interface AuthFlow {
                 throw new IllegalArgumentException("incomplete authorization request");
             }
             if (!"https".equalsIgnoreCase(authorizationEndpoint.getScheme())
-                    || authorizationEndpoint.getHost() == null) {
+                    || authorizationEndpoint.getHost() == null
+                    || authorizationEndpoint.getUserInfo() != null
+                    || authorizationEndpoint.getFragment() != null) {
                 throw new IllegalArgumentException(
-                        "authorization endpoint must be HTTPS");
+                        "authorization endpoint must be an HTTPS URL without user info or fragment");
             }
             if (!"https".equalsIgnoreCase(redirectUri.getScheme())
-                    || redirectUri.getHost() == null) {
+                    || redirectUri.getHost() == null
+                    || redirectUri.getUserInfo() != null
+                    || redirectUri.getFragment() != null) {
                 throw new IllegalArgumentException(
-                        "use a registered HTTPS app-link redirect");
+                        "use a registered HTTPS app-link redirect without user info or fragment");
             }
             this.authorizationEndpoint = authorizationEndpoint;
             this.clientId = clientId;

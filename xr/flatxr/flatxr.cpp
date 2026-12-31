@@ -12,6 +12,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/system_properties.h>
 #include <time.h>
@@ -55,6 +56,9 @@ constexpr float kPanelDistanceM = 1.35f;
 constexpr float kDockDistanceM = 0.85f;
 constexpr float kDockBelowEyesM = 0.40f;
 constexpr float kDockTiltDeg = 22.0f; // top leans back toward the viewer's eyes
+constexpr uint32_t kEnvironmentEyeCount = 2;
+constexpr uint32_t kEnvironmentMaxImages = 8;
+constexpr uint32_t kEnvironmentProjectionMaxDimension = 1024;
 
 // App windows managed by FlatXr: slots 2..2+kMaxApps-1. Each app has its own VirtualDisplay +
 // SurfaceTexture and its own GL swapchain (frame = 48 px title bar + 1280x800 app content).
@@ -126,6 +130,23 @@ struct App {
     bool desktop;
     bool world; // test card anchored in LOCAL space (6DoF) instead of head-locked VIEW space
     bool shell; // HZOS XR Shell: v71 shell panel + dock bar as movable world-locked GL quads (LOCAL)
+    bool environmentRequested;
+    bool equirectExtension;
+    bool environmentReady;
+    bool environmentUsesEquirect;
+    uint8_t* environmentPixels; // RGBA upload data copied from the HZOS Shell resource on the UI thread
+    int environmentWidth, environmentHeight;
+    XrPosef environmentPose; // LOCAL orientation anchored to the first valid shell head yaw
+    XrSwapchain environmentEquirectSwapchain;
+    XrSwapchainImageOpenGLESKHR environmentEquirectImages[kEnvironmentMaxImages];
+    uint32_t environmentEquirectImageCount;
+    XrSwapchain environmentEyeSwapchain[kEnvironmentEyeCount];
+    XrSwapchainImageOpenGLESKHR environmentEyeImages[kEnvironmentEyeCount][kEnvironmentMaxImages];
+    uint32_t environmentEyeImageCount[kEnvironmentEyeCount];
+    uint32_t environmentEyeWidth[kEnvironmentEyeCount], environmentEyeHeight[kEnvironmentEyeCount];
+    GLuint environmentEyeFramebuffer[kEnvironmentEyeCount];
+    GLuint environmentTexture, environmentProgram, environmentVbo;
+    GLint environmentSample, environmentFovUniform, environmentRotationUniform;
     pthread_t thread;
     volatile bool stop;
     bool running;
@@ -240,7 +261,7 @@ bool createInstance() {
     // Ask the runtime which instance extensions it actually offers and enable only those. The v2.10 runtime
     // rejects XR_KHR_android_create_instance ("not supported", XR_ERROR_RUNTIME_FAILURE) even after a successful
     // xrInitializeLoaderKHR, so hard-coding the list fails on the headset.
-    bool hasCreateInstance = false, hasGles = false, hasSwapchain = false, listed = false;
+    bool hasCreateInstance = false, hasGles = false, hasSwapchain = false, hasEquirect = false, listed = false;
     auto enumerate = proc<PFN_xrEnumerateInstanceExtensionProperties>("xrEnumerateInstanceExtensionProperties");
     if (enumerate) {
         uint32_t count = 0;
@@ -259,6 +280,7 @@ bool createInstance() {
                     if (!strcmp(props[i].extensionName, XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME)) hasCreateInstance = true;
                     if (!strcmp(props[i].extensionName, XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME)) hasGles = true;
                     if (!strcmp(props[i].extensionName, XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME)) hasSwapchain = true;
+                    if (!strcmp(props[i].extensionName, XR_KHR_COMPOSITION_LAYER_EQUIRECT_EXTENSION_NAME)) hasEquirect = true;
                 }
             }
         }
@@ -268,14 +290,16 @@ bool createInstance() {
         hasGles = true;
         hasSwapchain = g.desktop;
     }
-    const char* extensions[3];
+    const char* extensions[4];
     uint32_t extensionCount = 0;
     if (hasCreateInstance) extensions[extensionCount++] = XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME;
     if (hasGles) extensions[extensionCount++] = XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME;
     if (g.desktop && hasSwapchain)
         extensions[extensionCount++] = XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME;
-    LOGI("enabling %u extensions (create_instance=%d gles=%d swapchain=%d)", extensionCount, hasCreateInstance,
-         hasGles, hasSwapchain);
+    g.equirectExtension = g.shell && g.environmentRequested && hasEquirect;
+    if (g.equirectExtension) extensions[extensionCount++] = XR_KHR_COMPOSITION_LAYER_EQUIRECT_EXTENSION_NAME;
+    LOGI("enabling %u extensions (create_instance=%d gles=%d swapchain=%d equirect=%d)", extensionCount,
+         hasCreateInstance, hasGles, hasSwapchain, g.equirectExtension);
     XrInstanceCreateInfoAndroidKHR android{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
     android.applicationVM = g.vm;
     android.applicationActivity = g.activity;
@@ -552,6 +576,330 @@ bool createShellRenderer(JNIEnv* env) {
     return true;
 }
 
+bool createEnvironmentEquirectSwapchain() {
+    XrSwapchainCreateInfo chain{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    chain.width = static_cast<uint32_t>(g.environmentWidth);
+    chain.height = static_cast<uint32_t>(g.environmentHeight);
+    chain.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    chain.format = GL_SRGB8_ALPHA8;
+    chain.sampleCount = chain.faceCount = chain.arraySize = chain.mipCount = 1;
+    if (!check(XR(xrCreateSwapchain)(g.session, &chain, &g.environmentEquirectSwapchain),
+               "create equirect environment swapchain")) return false;
+    for (auto& image : g.environmentEquirectImages) image.type = XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR;
+    g.environmentEquirectImageCount = kEnvironmentMaxImages;
+    if (!check(XR(xrEnumerateSwapchainImages)(g.environmentEquirectSwapchain, kEnvironmentMaxImages,
+                                              &g.environmentEquirectImageCount,
+                                              reinterpret_cast<XrSwapchainImageBaseHeader*>(
+                                                  g.environmentEquirectImages)),
+               "enumerate equirect environment images")) {
+        XR(xrDestroySwapchain)(g.environmentEquirectSwapchain);
+        g.environmentEquirectSwapchain = XR_NULL_HANDLE;
+        return false;
+    }
+    uint32_t imageIndex = 0;
+    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
+    XrResult acquireResult = XR(xrAcquireSwapchainImage)(g.environmentEquirectSwapchain, nullptr, &imageIndex);
+    if (XR_FAILED(acquireResult)) {
+        LOGE("could not acquire equirect environment image: %d", acquireResult);
+        XR(xrDestroySwapchain)(g.environmentEquirectSwapchain);
+        g.environmentEquirectSwapchain = XR_NULL_HANDLE;
+        return false;
+    }
+    XrResult waitResult = XR(xrWaitSwapchainImage)(g.environmentEquirectSwapchain, &wait);
+    if (XR_FAILED(waitResult)) {
+        LOGE("could not wait for equirect environment image: %d", waitResult);
+        XR(xrReleaseSwapchainImage)(g.environmentEquirectSwapchain, nullptr);
+        XR(xrDestroySwapchain)(g.environmentEquirectSwapchain);
+        g.environmentEquirectSwapchain = XR_NULL_HANDLE;
+        return false;
+    }
+    const GLuint texture = g.environmentEquirectImages[imageIndex].image;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, g.environmentWidth, g.environmentHeight,
+                    GL_RGBA, GL_UNSIGNED_BYTE, g.environmentPixels);
+    glFlush();
+    const GLenum uploadError = glGetError();
+    XR(xrReleaseSwapchainImage)(g.environmentEquirectSwapchain, nullptr);
+    if (uploadError != GL_NO_ERROR) {
+        LOGE("equirect environment upload failed: %#x", uploadError);
+        XR(xrDestroySwapchain)(g.environmentEquirectSwapchain);
+        g.environmentEquirectSwapchain = XR_NULL_HANDLE;
+        return false;
+    }
+    return true;
+}
+
+bool createEnvironmentEyeSwapchains(XrSystemId system) {
+    uint32_t viewCount = 0;
+    auto enumerateViews = XR(xrEnumerateViewConfigurationViews);
+    if (!enumerateViews || XR_FAILED(enumerateViews(g.instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+                                                     0, &viewCount, nullptr)) ||
+        viewCount != kEnvironmentEyeCount) {
+        LOGE("per-eye environment needs two stereo views; got %u", viewCount);
+        return false;
+    }
+    XrViewConfigurationView configs[kEnvironmentEyeCount] = {};
+    for (auto& config : configs) config.type = XR_TYPE_VIEW_CONFIGURATION_VIEW;
+    if (XR_FAILED(enumerateViews(g.instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+                                 kEnvironmentEyeCount, &viewCount, configs))) {
+        LOGE("could not read stereo environment view sizes");
+        return false;
+    }
+    for (uint32_t eye = 0; eye < kEnvironmentEyeCount; ++eye) {
+        XrSwapchainCreateInfo chain{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        chain.width = configs[eye].recommendedImageRectWidth < kEnvironmentProjectionMaxDimension
+                          ? configs[eye].recommendedImageRectWidth : kEnvironmentProjectionMaxDimension;
+        chain.height = configs[eye].recommendedImageRectHeight < kEnvironmentProjectionMaxDimension
+                           ? configs[eye].recommendedImageRectHeight : kEnvironmentProjectionMaxDimension;
+        chain.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        chain.format = GL_SRGB8_ALPHA8;
+        chain.sampleCount = chain.faceCount = chain.arraySize = chain.mipCount = 1;
+        if (!check(XR(xrCreateSwapchain)(g.session, &chain, &g.environmentEyeSwapchain[eye]),
+                   "create per-eye environment swapchain")) return false;
+        g.environmentEyeWidth[eye] = chain.width;
+        g.environmentEyeHeight[eye] = chain.height;
+        for (auto& image : g.environmentEyeImages[eye]) image.type = XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR;
+        g.environmentEyeImageCount[eye] = kEnvironmentMaxImages;
+        if (!check(XR(xrEnumerateSwapchainImages)(g.environmentEyeSwapchain[eye], kEnvironmentMaxImages,
+                                                  &g.environmentEyeImageCount[eye],
+                                                  reinterpret_cast<XrSwapchainImageBaseHeader*>(
+                                                      g.environmentEyeImages[eye])),
+                   "enumerate per-eye environment images")) return false;
+        glGenFramebuffers(1, &g.environmentEyeFramebuffer[eye]);
+        LOGI("environment eye %u projection swapchain %ux%u images=%u (recommended %ux%u)", eye, chain.width,
+             chain.height, g.environmentEyeImageCount[eye], configs[eye].recommendedImageRectWidth,
+             configs[eye].recommendedImageRectHeight);
+    }
+    return true;
+}
+
+bool createEnvironmentGlesRenderer() {
+    glGenTextures(1, &g.environmentTexture);
+    glBindTexture(GL_TEXTURE_2D, g.environmentTexture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, g.environmentWidth, g.environmentHeight, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, g.environmentPixels);
+    const GLenum uploadError = glGetError();
+    if (uploadError != GL_NO_ERROR) {
+        LOGE("GLES environment texture upload failed: %#x", uploadError);
+        glDeleteTextures(1, &g.environmentTexture);
+        g.environmentTexture = 0;
+        return false;
+    }
+
+    static const char* kVertex =
+        "#version 300 es\n"
+        "layout(location = 0) in vec2 aPos;\n"
+        "layout(location = 1) in vec2 aUv;\n"
+        "out vec2 vUv;\n"
+        "void main() { vUv = aUv; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+    static const char* kFragment =
+        "#version 300 es\n"
+        "precision highp float;\n"
+        "uniform sampler2D uTex;\n"
+        "uniform vec4 uFovTan;\n" // left, right, down, up tangent angles
+        "uniform vec4 uEyeToEnvironment;\n"
+        "in vec2 vUv;\n"
+        "out vec4 oColor;\n"
+        "vec3 rotateByQuat(vec4 q, vec3 v) {\n"
+        "    return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);\n"
+        "}\n"
+        "void main() {\n"
+        "    float rayX = mix(uFovTan.x, uFovTan.y, vUv.x);\n"
+        "    float rayY = mix(uFovTan.w, uFovTan.z, vUv.y);\n"
+        "    vec3 direction = normalize(rotateByQuat(uEyeToEnvironment, normalize(vec3(rayX, rayY, -1.0))));\n"
+        "    float u = atan(direction.x, -direction.z) / 6.28318530718 + 0.5;\n"
+        "    float v = 0.5 + asin(clamp(direction.y, -1.0, 1.0)) / 3.14159265359;\n"
+        "    oColor = vec4(texture(uTex, vec2(fract(u), clamp(v, 0.0, 1.0))).rgb, 1.0);\n"
+        "}\n";
+    GLuint vertex = 0, fragment = 0;
+    if (!compileShader(GL_VERTEX_SHADER, kVertex, &vertex) ||
+        !compileShader(GL_FRAGMENT_SHADER, kFragment, &fragment)) return false;
+    g.environmentProgram = glCreateProgram();
+    glAttachShader(g.environmentProgram, vertex);
+    glAttachShader(g.environmentProgram, fragment);
+    glLinkProgram(g.environmentProgram);
+    GLint linked = 0;
+    glGetProgramiv(g.environmentProgram, GL_LINK_STATUS, &linked);
+    glDeleteShader(vertex);
+    glDeleteShader(fragment);
+    if (!linked) {
+        LOGE("GLES environment program link failed");
+        return false;
+    }
+    g.environmentSample = glGetUniformLocation(g.environmentProgram, "uTex");
+    g.environmentFovUniform = glGetUniformLocation(g.environmentProgram, "uFovTan");
+    g.environmentRotationUniform = glGetUniformLocation(g.environmentProgram, "uEyeToEnvironment");
+    static const float kEnvironmentQuad[] = {
+        -1.0f, -1.0f, 0.0f, 1.0f,
+         1.0f, -1.0f, 1.0f, 1.0f,
+        -1.0f,  1.0f, 0.0f, 0.0f,
+         1.0f,  1.0f, 1.0f, 0.0f,
+    };
+    glGenBuffers(1, &g.environmentVbo);
+    glBindBuffer(GL_ARRAY_BUFFER, g.environmentVbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kEnvironmentQuad), kEnvironmentQuad, GL_STATIC_DRAW);
+    return true;
+}
+
+void destroyEnvironmentGlesResources() {
+    if (g.environmentTexture) glDeleteTextures(1, &g.environmentTexture);
+    if (g.environmentProgram) glDeleteProgram(g.environmentProgram);
+    if (g.environmentVbo) glDeleteBuffers(1, &g.environmentVbo);
+    g.environmentTexture = g.environmentProgram = g.environmentVbo = 0;
+    for (uint32_t eye = 0; eye < kEnvironmentEyeCount; ++eye) {
+        if (g.environmentEyeFramebuffer[eye]) glDeleteFramebuffers(1, &g.environmentEyeFramebuffer[eye]);
+        g.environmentEyeFramebuffer[eye] = 0;
+        if (g.environmentEyeSwapchain[eye]) {
+            XR(xrDestroySwapchain)(g.environmentEyeSwapchain[eye]);
+            g.environmentEyeSwapchain[eye] = XR_NULL_HANDLE;
+        }
+    }
+}
+
+void releaseEnvironmentPixels() {
+    free(g.environmentPixels);
+    g.environmentPixels = nullptr;
+}
+
+bool initializeEnvironmentRenderer(XrSystemId system) {
+    if (!g.environmentRequested) return false;
+    if (!g.environmentPixels || g.environmentWidth <= 0 || g.environmentHeight <= 0) {
+        LOGE("environment underlay unavailable: HZOS Shell panorama resource was not loaded");
+        return false;
+    }
+    GLint maxTextureSize = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
+    LOGI("environment texture limit: GL_MAX_TEXTURE_SIZE=%d, panorama=%dx%d (%zu RGBA bytes)", maxTextureSize,
+         g.environmentWidth, g.environmentHeight,
+         static_cast<size_t>(g.environmentWidth) * static_cast<size_t>(g.environmentHeight) * 4);
+    if (maxTextureSize <= 0 || g.environmentWidth > maxTextureSize || g.environmentHeight > maxTextureSize) {
+        LOGE("environment underlay disabled: panorama exceeds GL_MAX_TEXTURE_SIZE");
+        releaseEnvironmentPixels();
+        return false;
+    }
+    if (g.equirectExtension && createEnvironmentEquirectSwapchain()) {
+        g.environmentUsesEquirect = true;
+        g.environmentReady = true;
+        releaseEnvironmentPixels();
+        LOGI("environment underlay enabled: XR_KHR_composition_layer_equirect (%dx%d)",
+             g.environmentWidth, g.environmentHeight);
+        return true;
+    }
+    if (g.equirectExtension)
+        LOGE("equirect environment layer setup failed; using GLES per-eye projection fallback");
+    if (!createEnvironmentGlesRenderer()) {
+        LOGE("environment underlay disabled: GLES texture or shader setup failed");
+        destroyEnvironmentGlesResources();
+        releaseEnvironmentPixels();
+        return false;
+    }
+    if (!createEnvironmentEyeSwapchains(system)) {
+        LOGE("environment underlay disabled: could not create per-eye projection swapchains");
+        destroyEnvironmentGlesResources();
+        releaseEnvironmentPixels();
+        return false;
+    }
+    g.environmentReady = true;
+    releaseEnvironmentPixels();
+    LOGI("environment underlay enabled: GLES equirect skybox, per-eye projection (%dx%d)",
+         g.environmentWidth, g.environmentHeight);
+    return true;
+}
+
+bool drawEnvironmentProjection(XrTime displayTime, XrCompositionLayerProjectionView* projectionViews) {
+    XrViewLocateInfo locateInfo{XR_TYPE_VIEW_LOCATE_INFO};
+    locateInfo.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    locateInfo.displayTime = displayTime;
+    locateInfo.space = g.view;
+    XrViewState viewState{XR_TYPE_VIEW_STATE};
+    XrView views[kEnvironmentEyeCount] = {};
+    for (auto& view : views) view.type = XR_TYPE_VIEW;
+    uint32_t viewCount = 0;
+    if (XR_FAILED(XR(xrLocateViews)(g.session, &locateInfo, &viewState, kEnvironmentEyeCount,
+                                    &viewCount, views)) || viewCount != kEnvironmentEyeCount) {
+        LOGE("xrLocateViews failed for environment projection (views=%u)", viewCount);
+        return false;
+    }
+    const XrViewStateFlags kValidView = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
+    if ((viewState.viewStateFlags & kValidView) != kValidView) {
+        LOGE("environment projection view pose is not valid (flags=0x%llx)",
+             static_cast<unsigned long long>(viewState.viewStateFlags));
+        return false;
+    }
+    const XrQuaternionf envInverse{-g.environmentPose.orientation.x, -g.environmentPose.orientation.y,
+                                   -g.environmentPose.orientation.z, g.environmentPose.orientation.w};
+    for (uint32_t eye = 0; eye < kEnvironmentEyeCount; ++eye) {
+        uint32_t imageIndex = 0;
+        XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
+        XrResult acquireResult = XR(xrAcquireSwapchainImage)(g.environmentEyeSwapchain[eye], nullptr, &imageIndex);
+        if (XR_FAILED(acquireResult)) {
+            LOGE("environment eye %u acquire failed: %d", eye, acquireResult);
+            return false;
+        }
+        XrResult waitResult = XR(xrWaitSwapchainImage)(g.environmentEyeSwapchain[eye], &wait);
+        if (XR_FAILED(waitResult)) {
+            LOGE("environment eye %u wait failed: %d", eye, waitResult);
+            XR(xrReleaseSwapchainImage)(g.environmentEyeSwapchain[eye], nullptr);
+            return false;
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, g.environmentEyeFramebuffer[eye]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               g.environmentEyeImages[eye][imageIndex].image, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            LOGE("environment eye %u framebuffer incomplete", eye);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            XR(xrReleaseSwapchainImage)(g.environmentEyeSwapchain[eye], nullptr);
+            return false;
+        }
+        glViewport(0, 0, g.environmentEyeWidth[eye], g.environmentEyeHeight[eye]);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glUseProgram(g.environmentProgram);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, g.environmentTexture);
+        glUniform1i(g.environmentSample, 0);
+        glUniform4f(g.environmentFovUniform, tanf(views[eye].fov.angleLeft), tanf(views[eye].fov.angleRight),
+                    tanf(views[eye].fov.angleDown), tanf(views[eye].fov.angleUp));
+        XrQuaternionf eyeToEnvironment = qmul(envInverse, views[eye].pose.orientation);
+        glUniform4f(g.environmentRotationUniform, eyeToEnvironment.x, eyeToEnvironment.y,
+                    eyeToEnvironment.z, eyeToEnvironment.w);
+        glBindBuffer(GL_ARRAY_BUFFER, g.environmentVbo);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), nullptr);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
+                              reinterpret_cast<void*>(2 * sizeof(float)));
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glDisableVertexAttribArray(0);
+        glDisableVertexAttribArray(1);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glFlush();
+        XR(xrReleaseSwapchainImage)(g.environmentEyeSwapchain[eye], nullptr);
+
+        projectionViews[eye] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+        projectionViews[eye].pose = views[eye].pose;
+        projectionViews[eye].fov = views[eye].fov;
+        projectionViews[eye].subImage.swapchain = g.environmentEyeSwapchain[eye];
+        projectionViews[eye].subImage.imageRect.offset = {0, 0};
+        projectionViews[eye].subImage.imageRect.extent = {
+            static_cast<int32_t>(g.environmentEyeWidth[eye]), static_cast<int32_t>(g.environmentEyeHeight[eye])};
+    }
+    return true;
+}
+
 bool createGlSwapchain(int index, int width, int height) {
     XrSwapchainCreateInfo chain{XR_TYPE_SWAPCHAIN_CREATE_INFO};
     chain.width = width;
@@ -723,7 +1071,9 @@ bool createSession(JNIEnv* env) {
         // One swapchain per widget, each sampled by a full-image quad: the runtime ignores imageRect.offset.
         if (!createGlSwapchain(0, kPanelFrameW, kPanelFrameH)) return false;
         if (!createGlSwapchain(1, kDockFrameW, kDockFrameH)) return false;
-        return createShellRenderer(env);
+        if (!createShellRenderer(env)) return false;
+        if (g.environmentRequested) initializeEnvironmentRenderer(system);
+        return true;
     }
     return createGlSwapchain(0, kWidth, kHeight);
 }
@@ -753,6 +1103,11 @@ long nowMs() {
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+}
+
+bool environmentPropertyEnabled() {
+    char value[PROP_VALUE_MAX] = "";
+    return __system_property_get("debug.hzos.xr.env", value) <= 0 || strcmp(value, "0") != 0;
 }
 
 // MotionEvent actions as sent to org.hzos.shell/.XrInputReceiver.
@@ -1263,20 +1618,35 @@ bool renderFrame(long frame, JNIEnv* env) {
                 g.widgets[1].heightM = kDockHeightM;
                 g.widgets[1].pose.position = {headPos.x + fx * kDockDistanceM, headPos.y - kDockBelowEyesM,
                                               headPos.z + fz * kDockDistanceM};
+                g.environmentPose.orientation = yawQ;
+                g.environmentPose.position = headPos;
                 g.shellAnchored = true;
                 LOGI("XR shell anchored: panel pos=(%.3f, %.3f, %.3f) dock pos=(%.3f, %.3f, %.3f) yaw=%.1f deg",
                      g.widgets[0].pose.position.x, g.widgets[0].pose.position.y, g.widgets[0].pose.position.z,
                      g.widgets[1].pose.position.x, g.widgets[1].pose.position.y, g.widgets[1].pose.position.z,
                      yaw * 57.29578f);
+                LOGI("environment panorama anchored in LOCAL at initial head yaw %.1f deg", yaw * 57.29578f);
             }
         }
         if (g.dragWidget >= 0) updateDrag(headValid, head.pose);
         updateShellCursor(headValid, head.pose);
         processShellPointer();
     }
+    XrCompositionLayerProjectionView environmentProjectionViews[kEnvironmentEyeCount] = {};
+    XrCompositionLayerProjection environmentProjection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    bool haveEnvironmentProjection = false;
     if (state.shouldRender) {
         if (g.shell) {
             if (!drawShell(frame)) return false;
+            if (g.environmentReady && !g.environmentUsesEquirect) {
+                haveEnvironmentProjection = drawEnvironmentProjection(state.predictedDisplayTime,
+                                                                        environmentProjectionViews);
+                if (haveEnvironmentProjection) {
+                    environmentProjection.space = g.view;
+                    environmentProjection.viewCount = kEnvironmentEyeCount;
+                    environmentProjection.views = environmentProjectionViews;
+                }
+            }
         } else if (!g.desktop) {
             uint32_t image = 0;
             XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
@@ -1342,16 +1712,36 @@ bool renderFrame(long frame, JNIEnv* env) {
         quads[0].pose.position.z = -2;
         quads[0].size = {2.4f, 1.35f};
     }
-    const XrCompositionLayerBaseHeader* layers[kWidgetCount] = {};
-    for (int i = 0; i < quadCount; ++i) layers[i] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&quads[i]);
+    const XrCompositionLayerBaseHeader* layers[kWidgetCount + 1] = {};
+    uint32_t layerCount = 0;
+    XrCompositionLayerEquirectKHR environmentEquirect{XR_TYPE_COMPOSITION_LAYER_EQUIRECT_KHR};
+    if (state.shouldRender && g.environmentReady && g.environmentUsesEquirect) {
+        environmentEquirect.space = g.view;
+        environmentEquirect.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        environmentEquirect.subImage.swapchain = g.environmentEquirectSwapchain;
+        environmentEquirect.subImage.imageRect.offset = {0, 0};
+        environmentEquirect.subImage.imageRect.extent = {g.environmentWidth, g.environmentHeight};
+        environmentEquirect.pose = g.environmentPose;
+        environmentEquirect.radius = 0.0f;
+        environmentEquirect.scale = {1.0f, 1.0f};
+        environmentEquirect.bias = {0.0f, 0.0f};
+        layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&environmentEquirect);
+    } else if (state.shouldRender && haveEnvironmentProjection) {
+        layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&environmentProjection);
+    }
+    for (int i = 0; i < quadCount; ++i) {
+        quads[i].layerFlags |= XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+        layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&quads[i]);
+    }
     XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
     end.displayTime = state.predictedDisplayTime;
     end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    end.layerCount = state.shouldRender ? static_cast<uint32_t>(quadCount) : 0;
+    end.layerCount = state.shouldRender ? layerCount : 0;
     end.layers = layers;
     result = endFrame(g.session, &end);
     if (frame % 300 == 0) {
-        LOGI("frame %ld, shouldRender=%d, xrEndFrame=%d, quads=%d", frame, state.shouldRender, result, quadCount);
+        LOGI("frame %ld, shouldRender=%d, xrEndFrame=%d, quads=%d environment=%s", frame, state.shouldRender,
+             result, quadCount, !g.environmentReady ? "off" : (g.environmentUsesEquirect ? "equirect" : "gles"));
         if (g.shell)
             LOGI("XR shell widgets: panel pos=(%.2f, %.2f, %.2f) size %.2fx%.2f m | dock pos=(%.2f, %.2f, %.2f) size %.2fx%.2f m | quat=(%.3f, %.3f, %.3f, %.3f)",
                  g.widgets[0].pose.position.x, g.widgets[0].pose.position.y, g.widgets[0].pose.position.z,
@@ -1429,6 +1819,48 @@ extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeSetS
     g.shellTexture = texture ? env->NewGlobalRef(texture) : nullptr;
 }
 
+extern "C" JNIEXPORT jboolean JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeEnvironmentRequested(JNIEnv*, jclass) {
+    return environmentPropertyEnabled() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeSetEnvironment(
+    JNIEnv* env, jobject, jintArray pixels, jint width, jint height) {
+    if (!pixels || width <= 0 || height <= 0) return;
+    const jsize count = env->GetArrayLength(pixels);
+    const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+    if (pixelCount != static_cast<size_t>(count) || pixelCount > SIZE_MAX / 4) {
+        LOGE("invalid panorama pixels: %dx%d array=%d", width, height, count);
+        return;
+    }
+    uint8_t* rgba = static_cast<uint8_t*>(malloc(pixelCount * 4));
+    if (!rgba) {
+        LOGE("could not allocate panorama upload buffer (%zu bytes)", pixelCount * 4);
+        return;
+    }
+    jint* argb = env->GetIntArrayElements(pixels, nullptr);
+    if (!argb) {
+        free(rgba);
+        LOGE("could not read panorama pixel array");
+        return;
+    }
+    for (size_t i = 0; i < pixelCount; ++i) {
+        const uint32_t pixel = static_cast<uint32_t>(argb[i]);
+        const size_t sourceY = i / static_cast<size_t>(width);
+        const size_t destination = (static_cast<size_t>(height - 1) - sourceY) * static_cast<size_t>(width)
+                                   + i % static_cast<size_t>(width);
+        rgba[destination * 4 + 0] = static_cast<uint8_t>((pixel >> 16) & 0xff);
+        rgba[destination * 4 + 1] = static_cast<uint8_t>((pixel >> 8) & 0xff);
+        rgba[destination * 4 + 2] = static_cast<uint8_t>(pixel & 0xff);
+        rgba[destination * 4 + 3] = 0xff;
+    }
+    env->ReleaseIntArrayElements(pixels, argb, JNI_ABORT);
+    free(g.environmentPixels);
+    g.environmentPixels = rgba;
+    g.environmentWidth = width;
+    g.environmentHeight = height;
+    LOGI("loaded equirect panorama pixels: %dx%d (%zu bytes)", width, height, pixelCount * 4);
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeStart(JNIEnv* env, jobject activity,
                                                                                  jstring runtime, jboolean desktop,
                                                                                  jboolean world, jboolean shell) {
@@ -1437,6 +1869,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeStar
     g.activity = env->NewGlobalRef(activity);
     g.desktop = desktop;
     g.shell = shell;
+    g.environmentRequested = shell && environmentPropertyEnabled();
+    g.environmentPose.position = {0.0f, 0.0f, 0.0f};
+    g.environmentPose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
     g.world = world || shell; // shell mode is always a LOCAL-space (world-locked) panel
     g.shellAnchored = false;
     g.dragWidget = -1;
@@ -1444,6 +1879,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeStar
     g.cursorOnWidget = false;
     initWidgetDefaults(g.widgets);
     LOGI("nativeStart desktop=%d world=%d shell=%d", desktop, world, shell);
+    if (shell) {
+        if (g.environmentRequested) LOGI("environment underlay requested (debug.hzos.xr.env enabled)");
+        else LOGI("environment underlay disabled by debug.hzos.xr.env=0");
+    }
     const char* path = env->GetStringUTFChars(runtime, nullptr);
     snprintf(g.runtime, sizeof(g.runtime), "%s", path);
     env->ReleaseStringUTFChars(runtime, path);

@@ -13,14 +13,16 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * Minimal OAuth 2.0 authorization-code + PKCE S256 helper. It does not know
  * Meta endpoints, exchange tokens, or claim that a user is authenticated.
  */
 public final class BrowserOAuthPkceFlow implements AuthFlow {
-    private static final String PENDING_RECORD = "oauth_pending_v1";
+    private static final String PENDING_RECORD = "oauth_pending_v2";
     private static final int RANDOM_BYTES = 32;
+    private static final long PENDING_TTL_MILLIS = 10 * 60 * 1000L;
 
     private final TokenVault vault;
     private final SecureRandom random = new SecureRandom();
@@ -44,7 +46,8 @@ public final class BrowserOAuthPkceFlow implements AuthFlow {
 
         String challenge = base64Url(MessageDigest.getInstance("SHA-256")
                 .digest(verifier.getBytes(StandardCharsets.US_ASCII)));
-        savePending(new Pending(state, verifier, request.redirectUri.toString()));
+        savePending(new Pending(state, verifier, request.redirectUri.toString(),
+                System.currentTimeMillis()));
 
         return request.authorizationEndpoint.buildUpon()
                 .appendQueryParameter("response_type", "code")
@@ -59,27 +62,37 @@ public final class BrowserOAuthPkceFlow implements AuthFlow {
 
     @Override
     public AuthorizationResult consumeRedirect(Uri callback) throws Exception {
-        if (callback == null) return null;
+        if (callback == null || callback.getFragment() != null) return null;
         Pending pending = loadPending();
         if (pending == null || !sameRedirectBase(callback, Uri.parse(pending.redirectUri))) {
             return null;
         }
 
-        String returnedState = callback.getQueryParameter("state");
+        List<String> states = callback.getQueryParameters("state");
+        if (states.size() != 1) return null;
+        String returnedState = states.get(0);
         if (!constantTimeEquals(pending.state, returnedState)) {
             return null;
         }
 
+        List<String> codes = callback.getQueryParameters("code");
+        List<String> errors = callback.getQueryParameters("error");
         vault.remove(PENDING_RECORD);
-        String error = callback.getQueryParameter("error");
-        if (error != null) {
-            return new AuthorizationResult(null, null, error);
-        }
-        String code = callback.getQueryParameter("code");
-        if (code == null || code.isEmpty()) {
+        if (codes.size() > 1 || errors.size() > 1
+                || (!codes.isEmpty() && !errors.isEmpty())) {
             return new AuthorizationResult(null, null, "malformed_response");
         }
-        return new AuthorizationResult(code, pending.verifier, null);
+        if (errors.size() == 1) {
+            String error = errors.get(0);
+            if (error.isEmpty()) {
+                return new AuthorizationResult(null, null, "malformed_response");
+            }
+            return new AuthorizationResult(null, null, error);
+        }
+        if (codes.size() != 1 || codes.get(0).isEmpty()) {
+            return new AuthorizationResult(null, null, "malformed_response");
+        }
+        return new AuthorizationResult(codes.get(0), pending.verifier, null);
     }
 
     private void savePending(Pending pending)
@@ -89,6 +102,7 @@ public final class BrowserOAuthPkceFlow implements AuthFlow {
             output.writeUTF(pending.state);
             output.writeUTF(pending.verifier);
             output.writeUTF(pending.redirectUri);
+            output.writeLong(pending.createdAtMillis);
         }
         vault.put(PENDING_RECORD, bytes.toByteArray());
     }
@@ -99,15 +113,25 @@ public final class BrowserOAuthPkceFlow implements AuthFlow {
         try (DataInputStream input =
                      new DataInputStream(new ByteArrayInputStream(encoded))) {
             Pending result = new Pending(input.readUTF(), input.readUTF(),
-                    input.readUTF());
+                    input.readUTF(), input.readLong());
             if (input.available() != 0) {
                 throw new IOException("pending authorization record has trailing data");
+            }
+            long now = System.currentTimeMillis();
+            if (result.createdAtMillis <= 0 || now < result.createdAtMillis
+                    || now - result.createdAtMillis > PENDING_TTL_MILLIS) {
+                vault.remove(PENDING_RECORD);
+                return null;
             }
             return result;
         }
     }
 
     private static boolean sameRedirectBase(Uri callback, Uri registered) {
+        if (!"https".equalsIgnoreCase(callback.getScheme())
+                || callback.getHost() == null || callback.getUserInfo() != null) {
+            return false;
+        }
         Uri callbackBase = callback.buildUpon().clearQuery().fragment(null).build();
         return registered.buildUpon().clearQuery().fragment(null).build()
                 .equals(callbackBase);
@@ -129,11 +153,13 @@ public final class BrowserOAuthPkceFlow implements AuthFlow {
         final String state;
         final String verifier;
         final String redirectUri;
+        final long createdAtMillis;
 
-        Pending(String state, String verifier, String redirectUri) {
+        Pending(String state, String verifier, String redirectUri, long createdAtMillis) {
             this.state = state;
             this.verifier = verifier;
             this.redirectUri = redirectUri;
+            this.createdAtMillis = createdAtMillis;
         }
     }
 }

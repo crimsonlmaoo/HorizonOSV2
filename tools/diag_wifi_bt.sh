@@ -59,6 +59,7 @@ save bluetooth dumpsys bluetooth_manager
 save wifi cmd wifi status
 save apps pm list packages -f
 save features pm list features
+save btpackage dumpsys package com.android.bluetooth
 save link ip -o link
 
 section 'image'
@@ -112,16 +113,29 @@ if in_file dmesg 'could not find firmware for wlan/qca_cld/wlan_mac.bin'; then v
 check W4 'IWifi HAL registered' 'IWifi/default is not registered' registered android.hardware.wifi.IWifi/default
 check W5 'feature android.hardware.wifi present' 'feature missing: WifiService is not started' in_file features '^feature:android.hardware.wifi$'
 check W6 'WifiService registered' 'service wifi is missing' registered wifi
+check W10 'feature android.hardware.wifi.direct present' 'feature missing: WifiP2pService is not started' in_file features '^feature:android.hardware.wifi.direct$'
+check W11 'WifiP2pService registered' 'service wifip2p is missing' registered wifip2p
 if in_file wifi 'Wifi is enabled'; then
     check W7 'wlan0 exists' 'Wi-Fi is enabled but wlan0 is missing' test -e /sys/class/net/wlan0
     check W8 'supplicant registered' 'wpa_supplicant is not registered' registered android.hardware.wifi.supplicant.ISupplicant/default
 else verdict W7 note 'Wi-Fi is off: enable it, then run this again'; fi
 running vendor.oculus.wifi-hal-1-0 || verdict W9 note 'ODM Wi-Fi extension HAL is not running (expected on v137; not needed for Wi-Fi itself)'
 
+# apexd exits when idle, so a missing apexservice is only a fault when init cannot start it again on demand.
+check A1 'apexd.rc declares apexservice' 'no "interface aidl apexservice" in apexd.rc: apexd is not restarted on demand' \
+    grep -qE '^[[:space:]]+interface aidl apexservice[[:space:]]*$' /system/etc/init/apexd.rc
+if registered apexservice; then verdict A2 ok 'apexservice registered'
+else verdict A2 note 'apexservice is not registered: idle if A1 passed, otherwise run "start apexd"'; fi
+
 check B1 'btpower and UART nodes present' '/dev/btpower or /dev/ttyHS0 missing' test -c /dev/btpower -a -c /dev/ttyHS0
 check B2 'QTI Bluetooth HAL running' 'vendor.bluetooth-1-0-qti is not running' running vendor.bluetooth-1-0-qti
 check B3 'IBluetoothHci registered' 'IBluetoothHci is not in lshal' in_file lshal 'android.hardware.bluetooth@1.0::IBluetoothHci/default'
 check B4 'com.android.bluetooth installed' 'com.android.bluetooth is NOT installed: the adapter can never turn on' in_file apps '[=]com.android.bluetooth$'
+if in_file apps '[=]com.android.bluetooth$'; then
+    if in_file btpackage 'android.permission.(READ|WRITE)_CONTACTS: granted=false'; then
+        verdict B8 bad 'contacts permissions denied: BluetoothPbapService crashes the app (default grants did not run)'
+    else verdict B8 ok 'contacts permissions granted'; fi
+fi
 check B5 'JNI library exported from the APEX' 'btservices missing in /linkerconfig/apex.libraries.config.txt' grep -q 'libbluetooth_jni.so' /linkerconfig/apex.libraries.config.txt
 check B6 'bluetooth_manager registered' 'bluetooth_manager is missing' registered bluetooth_manager
 if in_file bluetooth '^ *state: ON'; then verdict B7 ok 'adapter state ON'

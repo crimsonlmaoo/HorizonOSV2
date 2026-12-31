@@ -641,13 +641,16 @@ static void prepare_gsi_policy_for(int tpid) {
   setup_flattened_apexes_and_rc(tpid);
   patch_extra_rc_and_props();
   {
-    // Append <feature name="android.hardware.wifi"/> inside existing bluetooth feature xml so SystemConfig declares wifi feature
+    // Append the wifi and wifi.direct features inside the existing bluetooth feature xml so SystemConfig declares them.
+    // The GSI has no android.hardware.wifi*.xml to bind over, and a bind mount cannot create the missing target.
+    // Without wifi.direct SystemServer does not start WifiP2pService (service wifip2p).
     int wf = open("system/etc/permissions/android.hardware.bluetooth.xml", O_RDONLY | O_CLOEXEC);
     if (wf >= 0) {
       char wb[16384]; ssize_t wn = read(wf, wb, sizeof(wb) - 64); close(wf);
       if (wn > 0) {
         char *out = (char *)malloc(wn + 256); size_t op = 0;
-        const char *feat = "    <feature name=\"android.hardware.wifi\" />\n";
+        const char *feat = "    <feature name=\"android.hardware.wifi\" />\n"
+                           "    <feature name=\"android.hardware.wifi.direct\" />\n";
         size_t fl = strlen(feat);
         int done = 0;
         char *s = wb, *endp = wb + wn;
@@ -661,7 +664,7 @@ static void prepare_gsi_policy_for(int tpid) {
           s = le;
         }
         if (done && stage_text_and_bind(out, op, "dev/claude-bt-plus-wifi.xml", "system/etc/permissions/android.hardware.bluetooth.xml") == 0)
-          compat_note("wifi feature XML bind applied OK", 1);
+          compat_note("wifi+wifi.direct feature XML bind applied OK", 1);
         else compat_note("wifi feature XML bind failed", done);
         free(out);
       }

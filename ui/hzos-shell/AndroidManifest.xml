@@ -80,6 +80,15 @@
             android:launchMode="standard"
             android:screenOrientation="landscape"
             android:windowSoftInputMode="adjustNothing|stateHidden" />
+        <service
+            android:name=".HzosNotificationListenerService"
+            android:exported="true"
+            android:label="@string/notification_listener_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <!-- Gaze pointer from the XR shell client (com.hzos.flatxr): Volume Down clicks at the head-tracked dot. -->
         <receiver
             android:name=".XrInputReceiver"

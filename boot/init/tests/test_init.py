@@ -251,6 +251,9 @@ class BootTest(unittest.TestCase):
                                  overrides.get("data") != "plain")
                 gsi = profile == "gsi"
                 self.assertEqual(self.content("/system/etc/init/apexd.rc"), "patched:apexd.rc" if gsi else "old")
+                features = ElementTree.fromstring(self.content("/system/etc/permissions/android.hardware.bluetooth.xml"))
+                self.assertEqual(sorted(f.get("name") for f in features),
+                                 ["android.hardware.wifi", "android.hardware.wifi.direct"] if gsi else [])
                 self.assertEqual(self.content("/system_ext/etc/selinux/system_ext_sepolicy.cil"),
                                  "patched:system_ext_sepolicy.cil" if gsi else "stock")
 

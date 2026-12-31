@@ -1,6 +1,8 @@
 package org.hzos.shell;
 
 import android.app.Activity;
+import android.app.ActivityOptions;
+import android.app.PendingIntent;
 import android.app.UiModeManager;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -55,7 +57,7 @@ import java.util.List;
  * OpenXR compositor), so on a non-default display the XR shortcut pill is hidden and the dock launches
  * FlatXr in shell mode.
  */
-public class ShellActivity extends Activity implements PanelSession.Listener {
+public class ShellActivity extends Activity implements PanelSession.Listener, NotificationStore.Observer {
     /** Opens a v71 route, for example from the Navigator bar. Extras: "route" and optional "uri". */
     public static final String ACTION_OPEN_ROUTE = "org.hzos.shell.action.OPEN_ROUTE";
 
@@ -87,6 +89,8 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
         TextView notice;
         PanelView dock;
         TextView xrShortcut;
+        TextView notificationShortcut;
+        NotificationSurface notifications;
         View switcher;
         View apps;
     }
@@ -119,6 +123,7 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
     private boolean resumed;
     /** True when this instance runs on the XR client's virtual display (XrShellActivity). */
     private boolean xrHost;
+    private boolean notificationsOpen;
     /** One-shot: the dock's XR pill wants FlatXr started in shell mode rather than world test-card mode. */
     private boolean launchXrShell;
     private Runnable anytimeFrameTimeout;
@@ -179,6 +184,7 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
     @Override protected void onStart() {
         super.onStart();
         started = true;
+        NotificationStore.addObserver(this);
         if (library == null && libraryError != null) {
             libraryFailures = 0;
             handler.removeCallbacks(startLibrary);
@@ -195,6 +201,7 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
         super.onResume();
         resumed = true;
         setImmersiveMode();
+        renderNotifications();
         updateForeground();
     }
 
@@ -206,12 +213,14 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
 
     @Override protected void onStop() {
         started = false;
+        NotificationStore.removeObserver(this);
         keyboard.hide();
         updateForeground();
         super.onStop();
     }
 
     @Override protected void onDestroy() {
+        NotificationStore.removeObserver(this);
         if (xrHost && activeXrHost != null && activeXrHost.get() == this) activeXrHost = null;
         handler.removeCallbacksAndMessages(null);
         if (anytime != null) anytime.close();
@@ -490,6 +499,10 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
     }
 
     private void openRoute(String route, String uri) {
+        if (route.equals("systemux://notifications")) {
+            openNotifications();
+            return;
+        }
         V71Panel panel = V71Panel.forRoute(route);
         if (panel == V71Panel.SETTINGS) {
             openPanel(panel, V71Panel.settingsUri(route, uri));
@@ -595,6 +608,10 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
     }
 
     @Override public void onBackPressed() {
+        if (notificationsOpen) {
+            closeNotifications();
+            return;
+        }
         if (closeApps()) return;
         if (failedOverlay != null || (overlay != null && overlay.panel == V71Panel.QUICK_SETTINGS)) {
             openLibrary("");
@@ -649,6 +666,15 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
                 dp(40), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         pane.frame.addView(pane.xrShortcut, xr);
 
+        pane.notificationShortcut = button("\uD83D\uDD14 0", null, this::openNotifications);
+        pane.notificationShortcut.setTextSize(13);
+        pane.notificationShortcut.setContentDescription("Notifications");
+        FrameLayout.LayoutParams notificationButton = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42), Gravity.BOTTOM | Gravity.END);
+        notificationButton.rightMargin = dp(52);
+        notificationButton.bottomMargin = dp(32);
+        pane.frame.addView(pane.notificationShortcut, notificationButton);
+
         pane.notice = text("", 14, TEXT);
         pane.notice.setBackground(rounded(SURFACE, 20));
         pane.notice.setPadding(dp(20), dp(12), dp(20), dp(12));
@@ -657,6 +683,18 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         notice.topMargin = Math.max(0, panelBounds.top - dp(64));
         pane.frame.addView(pane.notice, notice);
+
+        pane.notifications = new NotificationSurface(this, new NotificationSurface.Actions() {
+            @Override public void open(NotificationEntry entry) { openNotification(entry); }
+            @Override public void run(NotificationEntry.Action action) { runNotificationAction(action); }
+            @Override public void dismiss(String key) {
+                if (!NotificationStore.dismiss(key)) showNotice("Notification access is not connected.");
+            }
+            @Override public void enableAccess() { openNotificationAccessSettings(); }
+            @Override public void close() { closeNotifications(); }
+        });
+        pane.notifications.setVisibility(View.GONE);
+        pane.frame.addView(pane.notifications, inPanelBounds());
         return pane;
     }
 
@@ -737,6 +775,7 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
             // Hidden when Shell already runs in XR (virtual display): no nested shell from the dock.
             pane.xrShortcut.setVisibility(dockReady && !xrHost ? View.VISIBLE : View.GONE);
             if (dockReady) positionDockShortcut(pane);
+            positionNotificationShortcut(pane, dockReady);
             pane.cardTitle.setText(title);
             pane.cardText.setText(detail);
             pane.cardActions.removeAllViews();
@@ -762,6 +801,94 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
         params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         params.bottomMargin = Math.round(geometry.shortcutBottomMargin(dp(8)));
         pane.xrShortcut.setLayoutParams(params);
+    }
+
+    private void positionNotificationShortcut(Pane pane, boolean dockReady) {
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) pane.notificationShortcut.getLayoutParams();
+        params.gravity = Gravity.BOTTOM | Gravity.END;
+        params.rightMargin = dp(52);
+        params.bottomMargin = dp(32);
+        Bitmap frame = anytime == null ? null : anytime.frame();
+        if (dockReady && frame != null && pane.dock.getWidth() > 0 && pane.dock.getHeight() > 0) {
+            DockGeometry geometry = DockGeometry.fit(pane.dock.getWidth(), pane.dock.getHeight(),
+                    Math.min(anytime.mainLayerWidth(), frame.getWidth()),
+                    Math.min(anytime.mainLayerHeight(), frame.getHeight()));
+            params.bottomMargin = Math.max(0, Math.round((geometry.bottom - geometry.top - dp(42)) / 2f));
+        }
+        pane.notificationShortcut.setLayoutParams(params);
+    }
+
+    private void openNotifications() {
+        notificationsOpen = true;
+        renderNotifications();
+    }
+
+    private void closeNotifications() {
+        notificationsOpen = false;
+        renderNotifications();
+    }
+
+    @Override public void onNotificationsChanged() { renderNotifications(); }
+
+    private void renderNotifications() {
+        if (panes.isEmpty()) return;
+        List<NotificationEntry> entries = NotificationStore.snapshot();
+        boolean accessGranted = notificationAccessGranted();
+        boolean connected = NotificationStore.isConnected();
+        for (Pane pane : panes) {
+            if (pane.notificationShortcut != null) {
+                pane.notificationShortcut.setText("\uD83D\uDD14 " + entries.size());
+                pane.notificationShortcut.setContentDescription(entries.size() + " notifications");
+            }
+            if (pane.notifications != null) {
+                pane.notifications.setNotifications(entries, accessGranted, connected);
+                pane.notifications.show(notificationsOpen);
+            }
+        }
+    }
+
+    private boolean notificationAccessGranted() {
+        String enabled = Settings.Secure.getString(getContentResolver(),
+                "enabled_notification_listeners");
+        if (enabled == null || enabled.isEmpty()) return false;
+        ComponentName listener = new ComponentName(this, HzosNotificationListenerService.class);
+        for (String value : enabled.split(":")) {
+            if (listener.equals(ComponentName.unflattenFromString(value))) return true;
+        }
+        return false;
+    }
+
+    private void openNotificationAccessSettings() {
+        if (!start(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))) {
+            showNotice("Android notification access settings are unavailable.");
+        }
+    }
+
+    private void openNotification(NotificationEntry entry) {
+        if (entry.contentIntent == null) return;
+        closeNotifications();
+        try {
+            entry.contentIntent.send(this, 0, null, null, handler, null, notificationActivityOptions());
+        } catch (PendingIntent.CanceledException | RuntimeException error) {
+            Log.w(TAG, "could not open notification from " + entry.packageName, error);
+            showNotice("That notification can no longer be opened.");
+        }
+    }
+
+    private void runNotificationAction(NotificationEntry.Action action) {
+        closeNotifications();
+        try {
+            action.pendingIntent.send(this, 0, null, null, handler, null, notificationActivityOptions());
+        } catch (PendingIntent.CanceledException | RuntimeException error) {
+            Log.w(TAG, "notification action is no longer available", error);
+            showNotice("That notification action is no longer available.");
+        }
+    }
+
+    private android.os.Bundle notificationActivityOptions() {
+        ActivityOptions options = ActivityOptions.makeBasic();
+        if (xrHost) options.setLaunchDisplayId(getWindowManager().getDefaultDisplay().getDisplayId());
+        return options.toBundle();
     }
 
     /** v71's Guardian client aborts its process when no Guardian service exists and this is not set. */

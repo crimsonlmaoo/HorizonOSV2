@@ -1,7 +1,7 @@
 # Wi-Fi and Bluetooth on the HZOS GSI
 
 **Status (2026-12-30):** offline analysis by the research agent plus a parent device run on Quest 2
-`1WMHHB66CG1417` (see [Parent device run](#parent-device-run-quest-2-1wmhhb66cg1417)). The agent's offline text is
+`<SERIAL>` (see [Parent device run](#parent-device-run-quest-2-serial)). The agent's offline text is
 kept intact; the device addendum at the end records what was actually observed and where it differs. Each claim
 says where it comes from; "untested" means exactly that.
 
@@ -17,6 +17,7 @@ says where it comes from; "untested" means exactly that.
 **Device-run update:** Wi-Fi enables and scans on the headset (join still untested). For Bluetooth, `ro.apex.updatable=false`
 in RAM makes PackageManager see the app, and after also granting its denied Android runtime permissions the adapter reaches
 `state: ON` (`diag` 0 failed). Joining Wi-Fi and pairing over Bluetooth remain untested. Details in the addendum.
+Later changes and what is left are in [Implementation status](#implementation-status-2026-12-31-offline).
 
 Three findings change the plan:
 
@@ -178,9 +179,12 @@ adb -s $serial shell sh /data/local/tmp/diag_wifi_bt.sh
 | W3 | `wlan_mac.bin` readable | Check `/data/local/tmp/xr_boot.log`. Not a blocker, see P1 |
 | W4 | `IWifi/default` found | `getprop init.svc.vendor.wifi_hal_legacy`. Signal 6 means the VINTF fault of v117 |
 | W5, W6 | Feature and service `wifi` present | The wrapper's feature bind failed. Needs a `restart` after it is fixed |
+| W10, W11 | Feature `wifi.direct` and service `wifip2p` present | Image without the `wifi.direct` feature (v137 and older) |
 | W7, W8 | After enabling: `wlan0`, supplicant registered | See the Wi-Fi step |
+| A1, A2 | `apexd.rc` declares `apexservice` | v137 lacks the line: run `start apexd` after every framework restart |
 | B1 to B3 | Nodes, HAL process, `IBluetoothHci` in `lshal` | `logcat` for `vendor.qti.bluetooth` |
 | **B4** | `com.android.bluetooth` installed | **Expected to FAIL on v137.** Do step B1 |
+| B8 | Contacts permissions granted (checked only if B4 passes) | The app was not there on the first boot, so the default grants skipped it |
 | B5 | `libbluetooth_jni.so` in `apex.libraries.config.txt` | B1 would fail with `UnsatisfiedLinkError`; use a real APEX (P2) |
 | C1 | `OVRRemoteService` registered | Expected NOTE. Controller pairing needs its host, not Bluetooth |
 
@@ -301,6 +305,8 @@ Pass: no `could not find firmware for wlan/qca_cld/wlan_mac.bin`, and `/persist`
 | b. Real APEX | Build `com.android.btservices` from the GSI's own directory with `apexer` and a local test key into `/system/apex` | Cleanest, no side effects. The helper only skips `<name>.capex`, so it must also skip `.apex` |
 | c. System app | Copy the APK to `/system/app/Bluetooth` with `lib/arm64/libbluetooth_jni.so` and the allowlist XML | Last resort. `libstatssocket.so` and `libnativehelper.so` are not in `/system/lib64`, so linking is uncertain |
 
+**Updated 2026-12-31:** go straight to (b), see [Bluetooth (B4)](#bluetooth-b4-recommended-change). The original advice was:
+
 Use (a) first, then (b). Do this in `image/build_hzos_gsi.py`: on the headset the system partition was reported full
 (`hzxr.sh`). A full HZOS build with normal APEXes does not have this problem. Whichever option is chosen, the B1 device run
 also requires the Bluetooth app's denied runtime permissions to be granted at boot (see addendum), otherwise
@@ -344,7 +350,7 @@ radio binaries against vendor, odm and the GSI's VNDK v34, runtime and `/system/
 Only the extension HAL had unresolved symbols. `services.jar` was read with `dexdump`. The script passed a syntax check and a
 run against stubbed Android commands; it has not run on the headset.
 
-## Parent device run (Quest 2 `1WMHHB66CG1417`)
+## Parent device run (Quest 2 `<SERIAL>`)
 
 The parent ran `tools/diag_wifi_bt.sh` and the B1 experiment on the headset on 2026-12-30 local time (device clock 2026-12-20 03:27-03:31).
 Boot observed by the diagnostic: GSI fingerprint
@@ -426,3 +432,193 @@ Exact sequence on device:
   absent), XR runtime and FlatXr shell relaunched (`quads=2`, `XrShellActivity` top on the XR display), accessibility key
   filter enabled, debug props cleared, and device asleep (`mWakefulness=Asleep`, `mStayOn=false`). **To undo B1, prefer a
   full reboot over `hzxr.sh restart`.**
+
+## Implementation status (2026-12-31, offline)
+
+Nothing in this section has run on the headset. The checks were made on the sources, the GSI files and test builds.
+
+| Item | State | Where |
+|---|---|---|
+| `wifi.direct` feature, both wrappers | **Implemented** | `src/wrapper/compat.c`; `boot/profiles/gsi/overlay.cfg` (`wifi_feature=1`) |
+| `wifi.direct` in the v137-type image | **Needs the [builder patch](#builder-patch-for-the-parent)** | `tools/device/build_diagnostic_gsi_boot.py` |
+| `interface aidl apexservice` | Already in the source rc, but **the builder strips it. Needs the same patch** | `src/assets/claude-apexd.rc`, `patch_rc()` in the builder |
+| Bluetooth package (B4) | **Not implemented.** Recommendation: P2 option b, a real APEX in the GSI image | [below](#bluetooth-b4-recommended-change) |
+| New checks W10, W11, A1, A2, B8 | **Implemented** | `tools/diag_wifi_bt.sh` |
+
+**The repository's `compat.c` is not what v137 runs.** The builder compiles
+`H:\Quest2Android\src\diagnostic-boot-v134\compat.c`, a newer file with `SENSORS_HAL_FIX_MODE == 3` (sensors HAL and
+`trackingservice`). Do not point `--source-dir` at `src/wrapper` to pick up the Wi-Fi change: that file has no mode 3, so the
+image would lose tracking. The builder patch makes the same edit to the v134 source instead.
+
+### Wi-Fi Direct
+
+Parent evidence (2026-12-31): with a hand-made
+`/system/etc/permissions/android.hardware.wifi.direct.xml -> /data/local/hzos/wifi_direct.xml` and a framework restart,
+`service check wifip2p` printed `found`.
+
+The wrapper now puts `android.hardware.wifi.direct` into the generated `/dev/claude-bt-plus-wifi.xml`, next to
+`android.hardware.wifi`, and binds that over `android.hardware.bluetooth.xml` as before. A separate
+`android.hardware.wifi.direct.xml` is not possible this way: no XML in the GSI declares a Wi-Fi feature, and a bind mount needs
+an existing target. The bind happens at the same point as the Wi-Fi feature that already passes W5, long before
+`system_server` reads the directory. `compat_with_ldpreload_variant.c` has no feature block and no build uses it, so it is
+unchanged.
+
+### `apexservice` restart
+
+- The GSI's own `/system/etc/init/apexd.rc` has `interface aidl apexservice` directly under `service apexd`, with `oneshot` and
+  `disabled`. The v134 image has the line too. In the v137 image and in `hzos-kernel-diagnostic-gsi.img`, which is derived from
+  it, the line is gone.
+- The reason given for removing it, that the real `apexd` registers the service, does not hold. `apexd` uses
+  `LazyServiceRegistrar` and exits when idle. `servicemanager` then asks init for it with `ctl.interface_start`, and init
+  finds the service only through that `interface` line. Without it, `start apexd` is the only way back.
+- With the line restored, an on-demand start runs the bound helper again. As written, the helper would stack another set of
+  bind mounts on `/apex` and overwrite `/apex/apex-info-list.xml` with the flattened modules only; a manual `start apexd` does
+  this today. The patch therefore makes the helper exec the real `apexd` at once when `apexd.status` is `activated` or `ready`.
+- Risk: v134 booted with the line, but the line together with the v137 helper is new. A request for `apexservice` before
+  `late-fs` would start the helper early, in the bootstrap namespace. Stock AOSP has the same exposure.
+- The patch does not explain the missing `/dev/claude-real-apexd` of the B1 rollback. No script in the repository removes it.
+
+### Builder patch, for the parent
+
+`tools/device/` was outside this task's files, so this is not applied. `git apply --check` accepts it. A build from a patched
+temporary copy passed `bootimg verify`; compared with v137 the kernel is identical and only `init`, `claude-apex-setup.elf` and
+`claude-apexd-v114.rc` differ.
+
+```diff
+--- a/tools/device/build_diagnostic_gsi_boot.py
++++ b/tools/device/build_diagnostic_gsi_boot.py
+@@ -33,8 +33,9 @@
+    namespace for early boot.
+ 
+ The staged init rc (claude-apexd-v114.rc) is adjusted so `apexd-snapshotde`
+-runs the real apexd (/dev/claude-real-apexd --snapshotde) and `apexd` no longer
+-declares `interface aidl apexservice` (the real apexd registers it).
++runs the real apexd (/dev/claude-real-apexd --snapshotde). `apexd` keeps
++`interface aidl apexservice`, as in AOSP: apexd exits when idle and servicemanager
++restarts it through that line. The helper then execs the real apexd directly.
+ 
+ Tested result (2026-12-30): GSI boots to sys.boot_completed=1 in ~22 s with
+ HZOS Shell as HOME, all four Oculus framework jars visible, and a re-signed
+@@ -101,6 +102,14 @@
+   int bootstrap = (argc > 1 && argv[1] && strcmp(argv[1], "--bootstrap") == 0);
+   if (argc > 1 && argv[1] && strcmp(argv[1], "--snapshotde") == 0) return 0;
+   klog("entered main hzos apex helper", bootstrap ? 1 : 0, 0);
++  /* On-demand restart after boot: the APEXes are mounted, only the binder service is needed. */
++  char status[PROP_VALUE_MAX] = {0};
++  __system_property_get("apexd.status", status);
++  if (!bootstrap && (!strcmp(status, "activated") || !strcmp(status, "ready"))) {
++    execl("/dev/claude-real-apexd", "apexd", (char*)NULL);
++    klog("exec real apexd failed", errno, 0);
++    return 1;
++  }
+   if (!bootstrap) g_skip_compressed = 1;
+   setup_apexes();
+   mask_devicelock_feature();
+@@ -129,7 +138,15 @@
+     return bytes(b)
+ 
+ 
++WIFI_FEATURE = r'"    <feature name=\"android.hardware.wifi\" />\n"'
++WIFI_DIRECT_FEATURE = r'"    <feature name=\"android.hardware.wifi.direct\" />\n"'
++
++
+ def patch_compat(text: str) -> str:
++    if WIFI_DIRECT_FEATURE not in text:
++        if text.count(WIFI_FEATURE) != 1:
++            raise SystemExit("compat.c wifi feature line not found exactly once")
++        text = text.replace(WIFI_FEATURE, WIFI_FEATURE + " " + WIFI_DIRECT_FEATURE, 1)
+     anchor = '''      fsync(out); close(out); chmod("dev/claude-apex-setup", 0755);
+       compat_note("dev/claude-apex-setup staged OK", access("dev/claude-apex-setup", X_OK));
+     } else compat_note("dev/claude-apex-setup open failed", errno);
+@@ -164,11 +181,10 @@
+ def patch_rc(data: bytes) -> bytes:
+     old_snap = b"service apexd-snapshotde /system/bin/apexd --snapshotde"
+     new_snap = b"service apexd-snapshotde /dev/claude-real-apexd --snapshotde"
+-    old_iface = b"service apexd /system/bin/apexd\n    interface aidl apexservice\n"
+-    new_iface = b"service apexd /system/bin/apexd\n"
+-    if data.count(old_snap) != 1 or data.count(old_iface) != 1:
++    iface = b"service apexd /system/bin/apexd\n    interface aidl apexservice\n"
++    if data.count(old_snap) != 1 or data.count(iface) != 1:
+         raise SystemExit("claude-apexd-v114.rc anchors not found exactly once")
+-    return data.replace(old_snap, new_snap).replace(old_iface, new_iface)
++    return data.replace(old_snap, new_snap)
+ 
+ 
+ def main(argv=None) -> int:
+```
+
+```powershell
+python -u -X utf8 tools\device\build_diagnostic_gsi_boot.py --output artifacts\boot\hzos-diagnostic-v138-radio.img
+python -u -X utf8 tools\device\build_hzos_kernel_gsi_boot.py --template artifacts\boot\hzos-diagnostic-v138-radio.img --output artifacts\boot\hzos-kernel-diagnostic-v138-gsi.img
+```
+
+After it is applied, item 3 of the list in [IMAGE_SURGERY.md](IMAGE_SURGERY.md#boot-image-requirement-roapexupdatable) needs a
+correction as well.
+
+### Bluetooth (B4): recommended change
+
+**Use P2 option b, a real `com.android.btservices.apex` in `/system/apex`, and skip option a.** This replaces the order given
+under P2.
+
+Why the property is not the fix: init forces `ro.apex.updatable=true` for every property file, so `false` is only reachable by
+rewriting a read-only property in memory. Then `ApexManagerFlattenedApex` treats every directory in `/apex` as a flattened APEX
+and `getApexSystemServices()` returns an empty list. `false` also describes the image wrongly, because it ships 20 real
+(compressed) APEXes.
+
+Why the APEX is: `ApexManagerImpl` asks `apexd` for the active packages, and `apexd` knows only `.apex` and `.capex` files. The
+base image never had one for `com.android.btservices`; image surgery did not remove it. `/apex/com.android.btservices` is
+mounted, but by the helper, and `apexd` does not report that mount to PackageManager.
+
+**No permission grant should be needed, and none should be added.** `DefaultPermissionGrantPolicy` in the GSI's `services.jar`
+grants the requested runtime permissions to packages with an app ID below 10000; Bluetooth has 1002.
+`PackageManagerService.systemReady()` runs it when `isPermissionUpgradeNeeded()` is true, which in AOSP is the case for a new
+`/data` or a changed build fingerprint. In the B1 run the package appeared only after the first boot, when the policy had
+already run without it. That would account for the 13 denied permissions. With the APEX in the image from the first boot the
+usual AOSP grants should apply. This is read from the bytecode; the device has to confirm it.
+
+Steps, untested:
+
+1. Build the payload from `/system/system_ext/apex/com.android.btservices` with AOSP's `apexer` (`--payload_type image
+   --payload_fs_type ext4`) and `avbtool`. Leave `apex_manifest.pb` and `apex_pubkey` out of the input directory and pass the
+   manifest with `--manifest`. Keep `Bluetooth.apk` byte for byte: its certificate selects `seinfo=bluetooth`. Keep the
+   library symlinks. `canned_fs_config`, `file_contexts` and the APEX's own `AndroidManifest.xml` are not in the flattened
+   directory; `com.android.wifi.capex` shows the expected manifest (package name, version code, `hasCode=false`).
+2. Use a local key. The matching public key goes into the APEX; a preinstalled APEX brings its own. Align to 4096 and sign the
+   container with `apksigner`. This is the GSI's AOSP module with a test key, not a copy of Meta's.
+3. Add the file in `image/build_hzos_gsi.py` as `/system/apex/com.android.btservices.apex`, mode 0644. The regular files are
+   20.7 MB in total, and `hzos-gsi-test2.img` has 158 MiB free. The "partition full" note is about the installed DSU, so do not
+   push the file on the headset.
+4. In `patch_helper()` of the boot builder, skip a module when `/system/apex/<name>.apex` exists, not only `.capex`. Otherwise the
+   helper's mount blocks the one from `apexd`. Do this in the same change as step 3.
+5. Install the image with a new DSU `/data`, so that the default grants run.
+
+Not done here because `apexer`, `avbtool` and `e2fsdroid` are not installed, the files belong to other workstreams, and an APEX
+that `apexd` rejects would leave `/apex/com.android.btservices` empty. Its jars are on the boot and system server class paths, so
+such an image might not boot. Rollback is a reboot to stock.
+
+`ro.bluetooth.ble_start_timeout_delay=10000` is a stock value. It belongs in the image's `build.prop` if it is needed, but test
+without it first: it has never been tested on its own.
+
+### Checks run offline
+
+| Check | Result |
+|---|---|
+| NDK clang, `claude-overlay-init.c` with modes 1 and 2, `-Wall` | Compiles. One warning in mode 2, for a function that only mode 1 uses |
+| `$env:HZOS_WSL_TESTS='1'; python -X utf8 -m unittest discover -s boot\init\tests` | 8 passed; the profile test now requires both features in the GSI profile and none in `hzos` |
+| `python -X utf8 -m unittest discover -s boot\tests` | 14 run, 2 skipped, no failures |
+| `sh -n` and `dash -n` on `tools/diag_wifi_bt.sh`; run with stubbed Android commands | New verdicts correct for v137, fixed and denied-permission cases |
+| `python -u -X utf8 hzos.py validate` | PASS |
+
+### Remaining device checks
+
+Remove the hand-made symlink first, or W10 and W11 prove nothing:
+`rm /system/etc/permissions/android.hardware.wifi.direct.xml`.
+
+1. Boot the patched image. `sys.boot_completed=1`, `apexd.status=ready`, tracking still works, `dmesg | grep claude-compat` shows
+   `wifi feature XML bind applied OK`. (The repository wrapper prints `wifi+wifi.direct`.)
+2. `diag_wifi_bt.sh`: W5, W6, W10, W11 and A1 pass. B4 still fails until the APEX is in the image.
+3. `wc -l < /proc/mounts` and `grep -c '<apex-info ' /apex/apex-info-list.xml`. Then `stop; sleep 2; start` **without**
+   `start apexd`. `service check package` must be found again and both numbers must be unchanged.
+4. Wi-Fi scan and join as before, to see that P2P does not disturb the station interface.
+5. With the APEX image on a new DSU: B4 and B8 pass without any `pm grant`, then `cmd bluetooth_manager enable` reaches
+   `state: ON`.

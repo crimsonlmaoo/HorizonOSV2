@@ -275,6 +275,26 @@ class DockGeometryHarness {
         self.assertIn('def build_apk(manifest, output, dex=None, libs=(), res=None):', stage)
         self.assertIn('res=HERE / "flatxr/res"', stage)
 
+    def test_flatxr_shell_panorama_has_openxr_and_gles_underlays(self):
+        root = SHELL.parents[1]
+        host = (root / "xr" / "flatxr" / "FlatXrActivity.java").read_text(encoding="utf-8")
+        client = (root / "xr" / "flatxr" / "flatxr.cpp").read_text(encoding="utf-8")
+        build = (SHELL / "build.py").read_text(encoding="utf-8")
+        self.assertIn('"raw/hzos_environment.jpg": "system_ext/priv-app/ShellEnv/ShellEnv.apk!/assets/skybox1.jpg"',
+                      build)
+        self.assertIn('getResourcesForApplication(SHELL_PACKAGE)', host)
+        self.assertIn('getIdentifier("hzos_environment", "raw", SHELL_PACKAGE)', host)
+        self.assertIn('"debug.hzos.xr.env"', client)
+        self.assertIn("XR_KHR_COMPOSITION_LAYER_EQUIRECT_EXTENSION_NAME", client)
+        self.assertIn("XR_TYPE_COMPOSITION_LAYER_EQUIRECT_KHR", client)
+        self.assertIn("createEnvironmentEyeSwapchains", client)
+        self.assertIn("XR_TYPE_COMPOSITION_LAYER_PROJECTION", client)
+        self.assertIn("environmentProjectionViews", client)
+        self.assertIn("environment panorama anchored in LOCAL", client)
+        self.assertIn("GL_MAX_TEXTURE_SIZE", client)
+        self.assertIn("kEnvironmentProjectionMaxDimension = 1024", client)
+        self.assertIn("XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT", client)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,6 +48,31 @@ def add_needed(data: bytes, name: str) -> bytes:
     raise ValueError("no dynamic entry to reuse")
 
 
+def remove_needed(data: bytes, name: str) -> bytes:
+    """Drop a DT_NEEDED entry by compacting the PT_DYNAMIC array, leaving the rest at their offsets."""
+    out = bytearray(data)
+    start, size, strtab = _dynamic(data)
+    entries = []
+    removed = False
+    for pos in range(start, start + size, 16):
+        tag, value = struct.unpack_from("<qQ", out, pos)
+        if tag == DT_NULL:
+            break
+        if tag == DT_NEEDED and strtab[value:strtab.find(b"\0", value)] == name.encode():
+            removed = True
+            continue
+        entries.append((tag, value))
+    if not removed:
+        raise ValueError(f"{name!r} is not a DT_NEEDED entry")
+    capacity = size // 16
+    if len(entries) >= capacity:
+        raise ValueError("no room for the terminating DT_NULL")
+    for index in range(capacity):
+        tag, value = entries[index] if index < len(entries) else (DT_NULL, 0)
+        struct.pack_into("<qQ", out, start + index * 16, tag, value)
+    return bytes(out)
+
+
 def set_soname(data: bytes, name: str) -> bytes:
     out = bytearray(data)
     start, size, _ = _dynamic(data)

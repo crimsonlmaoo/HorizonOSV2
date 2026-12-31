@@ -98,18 +98,10 @@ adb shell dumpsys activity services org.hzos.shell
 
 Post one test notification from a small local test producer with a channel, a content intent and one action. Check that the listener receives it once, the HZOS count/list updates, opening launches the producer's destination, the action reaches its target, and dismissing from HZOS removes the NMS record. Update the same key, cancel it from the producer, exercise a grouped item and a blocked channel, and restart Shell to confirm active-notification resynchronization. Keep the producer's ordinary permission/user grant path intact.
 
-Then try the hosted v71 panel separately:
-
-```powershell
-python -u -X utf8 ui\hzos-anytime\build.py
-adb install -r -d --no-incremental ui\hzos-shell\build\hzos-shell-debug.apk
-adb install -r -d -g --no-incremental artifacts\hzos-anytime\SystemUX-v71-hosted.apk
-adb logcat -c
-adb shell am start -n org.hzos.shell/.ShellActivity -a org.hzos.shell.action.OPEN_ROUTE --es route systemux://notifications
-adb logcat -v time -s HzosShell HzosNotifications HzosPanel NotificationService SystemUX AndroidRuntime
-```
-
-`systemux://notifications` is a proposed HZOS route until the Shell route handler is implemented. Pass criteria: the panel binds through its guarded service, reports `configure` and `layerVisibility #main 1`, renders the test record, and its dismiss/open/action results agree with NMS. If it binds but is empty, inspect provider/binder errors before treating the panel as a UI failure. Test banner timing and display-awake/doze behavior as a separate pass; do not claim AOD support from the static strings alone.
+The HZOS Shell route `systemux://notifications` now opens the HZOS-owned feed, not the v71 SystemUX panel. The
+hosted v71 panel still needs a separate route and an audited data provider before it can be tested as an Android
+notification UI. Test banner timing and display-awake/doze behavior separately; do not claim AOD support from the
+static strings alone.
 
 Useful status checks are `adb shell dumpsys notification`, `adb shell dumpsys activity services com.oculus.systemux`, and logcat around `HzosNotifications`, `HzosShell`, `SystemUX`, `NotificationProxy`, `VrShell`, and `AndroidRuntime`. Avoid `dumpsys notification --noredact` in shared logs because it can expose app notification text.
 
@@ -133,6 +125,52 @@ Get-FileHash $proxy,$sysux,$vrshell -Algorithm SHA256
 rg -n "NotificationListenerService|BIND_NOTIFICATION_LISTENER_SERVICE|NotificationDataSetService|NotificationsPanelService|V71Panel" ui\hzos-shell ui\hzos-anytime ui\hzos-panel-host
 ```
 
-For future source changes, rebuild the hosted SystemUX and run the focused offline regression suite `python -u -X utf8 -m unittest discover -s ui/hzos-anytime/tests -p "test_*.py" -v`. That suite covers the existing pinned DEX patch sites; it will need new cases for a notification host permission or route. No notification code or tests were added in this research pass.
+For future hosted-SystemUX source changes, rebuild it and run the focused offline regression suite
+`python -u -X utf8 -m unittest discover -s ui/hzos-anytime/tests -p "test_*.py" -v`. That suite covers the pinned DEX
+patch sites. The HZOS-owned Android notification path and feed are implemented in `ui/hzos-shell`; see the handoff
+section below.
+
+## Implementation status and parent handoff
+
+Steps 1 and 2 are implemented in `ui/hzos-shell`:
+
+- `org.hzos.shell.HzosNotificationListenerService` is declared with the standard Android listener action,
+  `BIND_NOTIFICATION_LISTENER_SERVICE`, and `exported=true`. Android binds it after the user enables HZOS Shell
+  under **Settings → Notifications → Device & app notifications** (or from the feed's Android settings button).
+  The APK does not enable listener access itself.
+- On connection, the listener loads `getActiveNotifications()`, then handles posted, removed/reason and ranking
+  updates. The Shell model is keyed by Android notification key and retains app/package, channel, group/update,
+  safe title/text, content intent and action PendingIntents, plus ranking data. Private content is hidden while the
+  device is locked or non-interactive; a supplied public version can remain visible. Secret content is always hidden.
+- The HZOS feed opens from its bell/count control over the dock or through
+  `org.hzos.shell.action.OPEN_ROUTE` with `systemux://notifications`. It is drawn in the regular Shell view tree, so
+  the same overlay works on the flat display and the XR Shell VirtualDisplay. Taps and action buttons send original
+  PendingIntents; dismiss calls `cancelNotification(key)` through the listener.
+
+Parent device test after building and installing the Shell APK:
+
+```powershell
+adb shell am start -a android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+adb shell settings get secure enabled_notification_listeners
+```
+
+Enable **HZOS Shell notifications** in Android's UI, return to Shell, and confirm the bell/count opens the feed.
+Post records from a local test producer with its ordinary `POST_NOTIFICATIONS` grant, channel, content intent and an
+action. Check create/update by key, groups, content open, action dispatch, Shell dismissal, producer cancellation and
+active-notification resync after restarting Shell. Lock the device and verify private title/text/actions are hidden;
+verify public-version content remains safe and secret notifications have no title/text/actions. For a flat-display
+route check and logs:
+
+```powershell
+adb shell am start -n org.hzos.shell/.ShellActivity -a org.hzos.shell.action.OPEN_ROUTE --es route systemux://notifications
+adb logcat -v time -s HzosShell HzosNotifications AndroidRuntime
+```
+
+For XR, start the usual HZOS XR Shell mode and open the feed with its bell/count control. Confirm the feed is drawn
+inside the already-running `.XrShellActivity` VirtualDisplay and its controls receive gaze-pointer input.
+
+The HZOS feed is independent of the hosted v71 SystemUX panel. The panel still needs an audited notification data
+provider and a distinct route; its content is not claimed as implemented or verified here. Device behavior, the
+notification-access grant, producer PendingIntents and XR rendering remain for the parent to verify.
 
 

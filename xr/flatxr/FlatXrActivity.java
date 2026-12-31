@@ -6,6 +6,9 @@ import android.app.ActivityOptions;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -46,6 +49,8 @@ public final class FlatXrActivity extends Activity {
     private static final int APP_HEIGHT = 800;
     private static final int APP_DENSITY = 200;
     private static final long APP_HOLD_MS = 180L;
+    private static final int ENVIRONMENT_MAX_WIDTH = 2048;
+    private static final int ENVIRONMENT_MAX_HEIGHT = 1024;
     /**
      * DisplayManager.VIRTUAL_DISPLAY_FLAG_TRUSTED (system API, value 1 << 10). A public virtual display is
      * untrusted unless this is set, and untrusted displays only accept activities with
@@ -108,6 +113,7 @@ public final class FlatXrActivity extends Activity {
         if (shell) {
             startShellDisplay();
             enableKeyService();
+            loadEnvironmentPanorama();
         }
         active = this;
         nativeStart(library, desktop, world, shell);
@@ -474,6 +480,62 @@ public final class FlatXrActivity extends Activity {
         }
     }
 
+    /**
+     * The v71 panorama is imported by ui/hzos-shell/build.py into that APK's generated raw resources. Read it
+     * through PackageManager so the proprietary image remains in ignored build output and never enters this tree.
+     */
+    private void loadEnvironmentPanorama() {
+        if (!nativeEnvironmentRequested()) return;
+        Bitmap panorama = null;
+        try {
+            Resources resources = getPackageManager().getResourcesForApplication(SHELL_PACKAGE);
+            int resourceId = resources.getIdentifier("hzos_environment", "raw", SHELL_PACKAGE);
+            if (resourceId == 0) {
+                Log.e(TAG, "environment underlay unavailable: org.hzos.shell has no hzos_environment resource; "
+                        + "build ui/hzos-shell first");
+                return;
+            }
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeResource(resources, resourceId, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0
+                    || Math.abs((bounds.outWidth / (float) bounds.outHeight) - 2.0f) > 0.02f) {
+                Log.e(TAG, "environment underlay unavailable: panorama is not a valid 2:1 image");
+                return;
+            }
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            while (bounds.outWidth / options.inSampleSize > ENVIRONMENT_MAX_WIDTH * 2
+                    || bounds.outHeight / options.inSampleSize > ENVIRONMENT_MAX_HEIGHT * 2) {
+                options.inSampleSize *= 2;
+            }
+            panorama = BitmapFactory.decodeResource(resources, resourceId, options);
+            if (panorama == null) {
+                Log.e(TAG, "environment underlay unavailable: could not decode hzos_environment");
+                return;
+            }
+            float scale = Math.min(1.0f, Math.min(ENVIRONMENT_MAX_WIDTH / (float) panorama.getWidth(),
+                    ENVIRONMENT_MAX_HEIGHT / (float) panorama.getHeight()));
+            if (scale < 1.0f) {
+                Bitmap scaled = Bitmap.createScaledBitmap(panorama,
+                        Math.max(1, Math.round(panorama.getWidth() * scale)),
+                        Math.max(1, Math.round(panorama.getHeight() * scale)), true);
+                if (scaled != panorama) panorama.recycle();
+                panorama = scaled;
+            }
+            int width = panorama.getWidth();
+            int height = panorama.getHeight();
+            int[] pixels = new int[width * height];
+            panorama.getPixels(pixels, 0, width, 0, 0, width, height);
+            nativeSetEnvironment(pixels, width, height);
+            Log.i(TAG, "loaded local-only v71 equirect panorama " + width + "x" + height);
+        } catch (Exception error) {
+            Log.e(TAG, "environment underlay unavailable: could not read org.hzos.shell panorama resource", error);
+        } finally {
+            if (panorama != null && !panorama.isRecycled()) panorama.recycle();
+        }
+    }
+
     private native void nativeSetShellTexture(SurfaceTexture texture);
 
     private native void nativeAddAppWindow(int slot, SurfaceTexture texture, int displayId);
@@ -483,6 +545,10 @@ public final class FlatXrActivity extends Activity {
     private native void nativeShellKeyDown();
 
     private native void nativeShellKeyUp();
+
+    private static native boolean nativeEnvironmentRequested();
+
+    private native void nativeSetEnvironment(int[] pixels, int width, int height);
 
     private native void nativeStart(String runtimeLibrary, boolean desktop, boolean world, boolean shell);
 

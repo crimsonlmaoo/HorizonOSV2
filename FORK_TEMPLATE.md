@@ -1,3 +1,4 @@
+<!-- template-only:start -->
 # Custom Quest 2 OS — Fork Template
 
 This is the reusable, tracked template for forking HZOS into another custom OS for **Meta Quest 2
@@ -5,10 +6,53 @@ This is the reusable, tracked template for forking HZOS into another custom OS f
 serial numbers, machine-specific paths or private state; **make a local-only `fork.md` from it**
 (ignored by git) and fill in the bracketed items for your headset and machine.
 
+## Create your `fork.md`
+
+`tools/bootstrap_fork.py` fills in the placeholders for you (Python 3 standard library, offline,
+no device access). Preview first, then run it again without `--dry-run`:
+
+```powershell
+python -u -X utf8 toolsootstrap_fork.py --serial <SERIAL> --stock-build "<STOCK_BUILD>" --dry-run
+```
+
+| Option | Fills | If omitted |
+|---|---|---|
+| `--serial` | Headset serial from `adb devices` | Placeholder stays |
+| `--stock-build` | Stock OS version/build on your headset | Placeholder stays |
+| `--workspace` | Workspace path | This repository's root |
+| `--codename` | Device codename | `hollywood` (the only supported device) |
+| `--platform-tools` | Directory containing `adb` and `fastboot` | Placeholder stays |
+| `--github-user`, `--repo-name` | Your fork's GitHub URL in section 6 | Placeholders stay |
+
+- `--dry-run` (or `--stdout`) prints the result and writes nothing.
+- The serial is masked in all output; only `fork.md` itself has the full value.
+- It refuses to write if git does not ignore `fork.md`, or if `fork.md` already exists. `--force`
+  replaces an existing one after copying it to `artifacts/fork-backups/`.
+- The `template-only` blocks in this file are left out of `fork.md`. If you add an uppercase
+  placeholder here, add it to `PLACEHOLDERS` in the script too; the unit tests check this.
+
+<!-- template-only:end -->
 Read [README.md](README.md) for the current HZOS status table, [AGENTS.md](AGENTS.md) for agent
 rules, and the topic docs under [docs/](docs/) for evidence and implementation details.
 
 ---
+
+## 0. This headset and workspace
+
+| Item | Value |
+|---|---|
+| Workspace | `<WORKSPACE>` |
+| Headset serial | `<SERIAL>` |
+| Codename | `<CODENAME>` |
+| Stock OS on this headset | `<STOCK_BUILD>` |
+| `adb` / `fastboot` directory | `<PLATFORM_TOOLS>` |
+
+Current state (update by hand after every device session):
+
+- Running now (stock or GSI) and installed DSU image: not recorded
+- Controller firmware guard and v71 Settings disabled on the GSI (4.4): not recorded
+- Changes made in this fork: not recorded
+- Exact next step: not recorded
 
 ## 1. First 10 minutes (checklist for an LLM taking over)
 
@@ -179,8 +223,9 @@ and the v71 Settings package disabled on the GSI; record that state in your `for
 
 1. Create a new GitHub repository (or fork) and add it as your `origin`; keep
    `https://github.com/crimsonlmaoo/HorizonOSV2.git` as an upstream reference if useful.
-2. From the workspace root, copy this file to `fork.md` (local-only, ignored) and fill in your
-   headset serial, paths, current stock/GSI state, guard status, and what you changed.
+2. From the workspace root, create `fork.md` (local-only, ignored) from `FORK_TEMPLATE.md` with
+   `tools/bootstrap_fork.py`, then fill in the current stock/GSI state, guard status, and what
+   you changed in section 0.
 3. Do not rename/remove the low-level shims or permissions until XR and tracking work on your
    fork. Bring up in order: boot → XR runtime/6DoF → Shell/UI/window manager → controller
    management/tracking → hand tracking/notifications/connectivity → authentic auth/attestation.
@@ -217,8 +262,8 @@ git push origin main
   git remote set-url origin https://github.com/<you>/<custom-os>.git
   ```
 
-- If a fork has no local `fork.md` (it is not cloned because it is ignored), create one from this
-  template. Keep new fork-specific details out of tracked docs unless they contain no serials,
+- If a fork has no local `fork.md` (it is not cloned because it is ignored), create one with
+  `tools/bootstrap_fork.py`. Keep new fork-specific details out of tracked docs unless they contain no serials,
   tokens, private paths or proprietary material.
 
 ## 7. Current HZOS reference docs
