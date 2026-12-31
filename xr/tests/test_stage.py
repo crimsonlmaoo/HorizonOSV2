@@ -23,9 +23,11 @@ def needed(path):
 
 
 def staged_elf(name):
-    """Patched roots can be libraries (lib64) or daemon binaries (bin), e.g. hzxr_mrsystemservice."""
-    path = LIB / name
-    return path if path.exists() else STAGE / "system_ext" / "bin" / name
+    """Patched roots can be libraries (lib64), daemon binaries (bin) or hzlibs staged for CMSHeadset."""
+    for path in (LIB / name, STAGE / "system_ext" / "bin" / name, STAGE / "hzlibs" / name):
+        if path.exists():
+            return path
+    return LIB / name
 
 
 @unittest.skipUnless(LIB.is_dir(), "run xr/stage.py first")

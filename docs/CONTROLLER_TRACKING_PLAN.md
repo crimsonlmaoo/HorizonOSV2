@@ -328,3 +328,12 @@ running, display awake; all dumps kept private and not committed).**
 - Both paired entries are `update-required` with empty `expectedfwver`, so the firmware risk in the safety rules applies
   directly. No pairing, unpairing, property, service, permission or firmware action was taken.
 
+**Power-state constants (parent clarification).** The step 3 bullet that says "1 = STANDBY and 2 = RUNNING" refers to
+libsensorclientutils' mapped `PowerState` values, not to the raw `IVrPowerManager` integers. The raw state delivered to
+`IVrPowerManagerClient.onStateChange(int)` (filtered by stock `VrPowerManagerService.isClientExposedState`) is 1 =
+`STATE_HEADSET_MOUNTED`, 2 = `STATE_HEADSET_UNMOUNTED`, 3 = `STATE_STANDBY`, 4 = `STATE_WAITING_FOR_SLEEP_MSG` (not
+exposed; never delivered), 5 = `STATE_WARM_UP`. Disassembly of the libsensorclientutils relayer (`0xa730`, table
+`.rodata 0x5dc4`) shows raw 1 and raw 5 map to `PowerState` 2 (RUNNING), raw 2 to `PowerState` 1 (STANDBY), raw 3 to
+`PowerState` 0 (SLEEP), and raw 4 is unmapped/rejected (`SensorClientUtils` logs "Received power state from VRPM: %s").
+The HZOS power service therefore publishes raw 1 while the display is interactive and raw 3 when it is off.
+

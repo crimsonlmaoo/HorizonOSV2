@@ -192,3 +192,39 @@ Offline check against the ignored OTA artifacts and HZOS source; no device or ne
 - **Still unverified**: every device-side item under "Read-only target checks" (Android 14 keystore2 reaching the QTI
   Keymaster 4.1 service, ODM service liveness, provisioned device material, Meta acceptance of an unlocked boot state, and
   the GSI's Google package state) remains for the authorized device pass.
+
+## Parent addendum: read-only device baseline (2026-12-30/31)
+
+Captured on `1WMHHB66CG1417` from a fresh HZOS GSI boot (runtime and FlatXr shell up, hosted v71 Settings installed) with
+a temporary read-only `/data/local/tmp/auth_diag.sh`; the log was pulled to the temp directory and the script plus its
+device-side output files were removed afterwards. The display was not woken; `dumpsys power` confirmed
+`mWakefulness=Asleep` and `mStayOn=false` after the run.
+
+- **Boot state**: `ro.boot.verifiedbootstate=orange`; `ro.boot.flash.locked`, `ro.boot.vbmeta.device_state`,
+  `ro.boot.veritymode` and `ro.boot.warranty_bit` are all empty. `ro.product.model=Quest 2`, Android 14,
+  `sys.boot_completed=1`. The unlocked DSU boot truthfully reports orange; no RootOfTrust or property spoofing is present.
+- **Key/attestation services running** (`getprop init.svc.*`): `vendor.keymaster-4-1=running`, `gatekeeper-1-0=running`,
+  `vendor.oculus.devicecert-hal-1-0=running`, `vendor.oculus.hardware.attestation-service=running`, `keystore2=running`;
+  `vendor.oculus.keyboxinstaller-hal-1-0` is empty (declared `oneshot`/`disabled`), `apexd=stopped`.
+- **`lshal`**: QTI `android.hardware.keymaster@4.0::IKeymasterDevice/default` and `@4.1::IKeymasterDevice/default` (same
+  pid 588), `android.hardware.gatekeeper@1.0::IGatekeeper/default` (pid 1098), and ODM
+  `vendor.oculus.hardware.devicecert@1.0::IDeviceCert/default` (pid 1341) are all declared and reachable.
+- **Binder service list**: `android.system.keystore2.IKeystoreService/default`,
+  `vendor.oculus.hardware.attestation.IAttestation/default`, `android.service.gatekeeper.IGateKeeperService`,
+  `android.security.legacykeystore`, `android.security.authorization`, `android.security.compat`,
+  `android.security.identity`, `android.security.maintenance`, `android.security.metrics` and
+  `sec_key_att_app_id_provider` are present. `dumpsys -l` lists no legacy `android.security.keystore` service.
+- **Packages**: `pm list packages` has no Google packages (no GMS/GSF/Play Store) and no Meta auth/identity/attestation
+  packages; `dumpsys package` reports "Unable to find package" for `com.oculus.deviceauthserver`,
+  `com.oculus.identitymanagement.service`, `com.oculus.integrity`, `com.oculus.systempermissions` and
+  `com.oculus.os.cm` (the last is expected on this GSI; CMSHeadset is staged separately for the controller work).
+- **Gaps in this baseline**: `cmd package check-permission` is an unknown command on this GSI, the account dump used an
+  invalid grep regex (`Account \{`) so the account count is empty, and `logcat -d` matched only the auditd keystore2
+  context load plus one `avc: denied { find } ... vendor.meta.hardware.di3provisioning.IDi3Provisioning/default ...
+  hal_oculus_devicecert_default ... permissive=1` (permissive, not enforcing). Those three items need a refreshed
+  read-only pass if they become relevant.
+- **What this does and does not establish**: the GSI exposes the stock QTI Keymaster 4.1 / Gatekeeper services, the ODM
+  DeviceCert HAL, the ODM attestation service and keystore2, so the hardware-backed keystore/attestation plumbing exists
+  at the service level. Whether keystore2 can complete a key-generation/attestation call to QTI Keymaster 4.1 with
+  provisioned device material, whether the boot state is acceptable to Meta's servers, and any Meta account/DeviceAuth or
+  Google Play Integrity flow remain untested (no auth, Google or Meta app packages are installed on this GSI).

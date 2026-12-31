@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Stage the headset's own v2.10 XR runtime for the HZOS GSI. Offline: reads images, writes artifacts/xr/.
 
-Steps (all by default, or name them: libs apks tools):
+Steps (all by default, or name them: libs apks tools cms):
   libs   v2.10 daemons, libossdk and their closure -> stage/system_ext, patched to find the shims,
-         then a link check of every ELF against the GSI's own libraries
+         then a link check of every ELF against the GSI's own libraries; CMSHeadset's native
+         library closure -> stage/hzlibs
   apks   VrDriver.apk with the v2.10 Oculus framework classes added, platform-test-key signed;
          a code-free APK that defines the Oculus permissions; the FlatXr OpenXR client
-  tools  hzos-xr-tools.jar (flat stereo mirror, runtimeipchelper stub), run with app_process
+  tools  hzos-xr-tools.jar (flat stereo mirror, runtimeipchelper stub, power/CMS host tools), run with app_process
+  cms    stock v2.10 CMSHeadset.apk, Meta framework jars and pairing_ctl -> stage/cms (not committed)
 
 The AOSP platform test key and the OpenXR headers are public downloads, cached under artifacts/xr/in.
 """
@@ -73,6 +75,38 @@ DLOPEN = ("libossdk.oculus.so", "libripcclient.oculus.so", "libruntimeipcservice
 # blocks, so these are staged under stage/hzlibs and pushed to /data/local/tmp/hzxr/hzlibs; hzxr.sh start puts
 # that directory first in LD_LIBRARY_PATH for mrsystemservice.
 HZLIBS = ("libmrengine.so", "libperfetto_telemetry.so")
+# Meta CMSHeadset (com.oculus.os.cm, priv-app/CMSHeadset) launches through CmsHost (xr/java/CmsHost.java)
+# and System.loadLibrary()s libcmsservice-headset.so, which pulls in this 26-library closure from the v2.10
+# system_ext image. Like HZLIBS these are staged under stage/hzlibs (pushed to /data/local/tmp/hzxr/hzlibs)
+# because the GSI system_ext image has no free data blocks; CmsHost runs with hzlibs on LD_LIBRARY_PATH.
+CMS_LIBS = (
+    "libcmsservice-headset.so",
+    "libdeviceconfig.so",
+    "libmaintenancebootutils.so",
+    "libmbedtls.so",
+    "libnativewakelock.so",
+    "libnng.so",
+    "libnotificationproxy_aidl-cpp.so",
+    "libodmparfaithelper.so",
+    "libovr_softerror_client.so",
+    "libpowermonitor.so",
+    "libremotedeviceutils.so",
+    "libremoteservice.so",
+    "libsensorclientutils.so",
+    "libsensortelemetry.so",
+    "libsensorutils.so",
+    "libtdigesttelemetry.so",
+    "libtelemetry.so",
+    "libtelemetryproto_hal.so",
+    "libtrackingvendorutils.so",
+    "libvrsensors-utils.so",
+    "libwifirpc.so",
+    "parfait-aidl-V3-ndk.so",
+    "softerror-aidl-V1-ndk.so",
+    "vendor.meta.hardware.extension.light-V1-ndk.so",
+    "vendor.meta.hardware.health-V1-ndk.so",
+    "vendor.oculus.hardware.maintenanceboot-V1-ndk.so",
+)
 CONFIG = ("system/system/etc/device_props.json", "system/system/etc/display.conf")
 FRAMEWORK_JARS = ("com.oculus.os.platform.jar", "hzos-framework.jar")
 SHIM, FMQ, STOCK_OSNDK = "log.so", "fmq.so", "lazy.so"  # suffixes of liblog.so, libfmq.so, libosndk.lazy.so
@@ -226,6 +260,14 @@ def build_libs():
             queue.extend((n, name) for n in Elf(driver.read(name)).needed)
     queue.extend((n, "dlopen") for n in (*DLOPEN, *public))
     bundled = {pathlib.PurePosixPath(n).name for n in driver.namelist()}
+    # CMSHeadset's native closure is staged unconditionally under hzlibs (the GSI may carry older copies of
+    # some of these names, and CMS loads its own v2.10 versions from hzlibs).
+    for name in CMS_LIBS:
+        path, data = stock_library(name)
+        if data is None:
+            raise SystemExit(f"CMS library missing from the v2.10 images: {name}")
+        files[name], origin[name] = data, path
+        queue.extend((n, name) for n in Elf(data).needed)
     while queue:
         name, user = queue.popleft()
         if name in files or name in missing or name in bundled or name in gsi.paths:
@@ -272,7 +314,7 @@ def build_libs():
         for patch in patches:
             files[name] = elfpatch.patch_code(files[name], *patch)
     for name, data in files.items():
-        if name in HZLIBS:
+        if name in HZLIBS or name in CMS_LIBS:
             write(hzlibs / name, data)
             continue
         write(tree / ("bin" if name in DAEMONS.values() else "lib64") / name, data)
@@ -501,6 +543,20 @@ def build_tools():
         run(sys.executable, "-X", "utf8", tracking_seed, "--output", STAGE / "tools/seed_tracking_prefs.sql")
 
 
+def build_cms():
+    """Stock v2.10 CMSHeadset APK + Meta framework jars + pairing_ctl -> stage/cms for CmsHost."""
+    images = ota_get.Images()
+    cms = STAGE / "cms"
+    for name, source in (
+        ("CMSHeadset.apk", "system_ext/priv-app/CMSHeadset/CMSHeadset.apk"),
+        ("com.oculus.os.platform.jar", "system_ext/framework/com.oculus.os.platform.jar"),
+        ("hzos-framework.jar", "system_ext/framework/hzos-framework.jar"),
+        ("pairing_ctl", "system_ext/bin/pairing_ctl"),
+    ):
+        write(cms / name, images.read(source))
+    print(f"staged CMSHeadset.apk + Meta framework jars + pairing_ctl -> {cms}")
+
+
 def manifest():
     entries = [{"path": p.relative_to(STAGE).as_posix(), "size": p.stat().st_size,
                 "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
@@ -510,9 +566,9 @@ def manifest():
 
 
 def main():
-    steps = {"libs": build_libs, "apks": build_apks, "tools": build_tools}
+    steps = {"libs": build_libs, "apks": build_apks, "tools": build_tools, "cms": build_cms}
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("steps", nargs="*", metavar="step", help="libs, apks, tools (default: all)")
+    parser.add_argument("steps", nargs="*", metavar="step", help="libs, apks, tools, cms (default: all)")
     args = parser.parse_args()
     unknown = set(args.steps) - set(steps)
     if unknown:

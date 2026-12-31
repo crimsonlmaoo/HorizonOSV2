@@ -7,6 +7,10 @@
 #   uninstall   remove exactly those files
 #   check       is every prerequisite in place?
 #   start       swap in the v2.10 daemons and start the runtime service
+#   power       publish oculus.internal.power.IVrPowerManager/default (raw 1 awake / 3 asleep)
+#   power-stop  stop the power service
+#   cms [stop]  guarded start/stop of the v2.10 CMSHeadset host (requires persist.ovr.skipctrlfwupdate=true,
+#               IVrPowerManager up, and com.oculus.panelapp.settings disabled + stopped)
 #   client [desktop|world|shell]  start the OpenXR client (shell: HZOS Shell + dock in XR, world-locked)
 #   status      processes, binder names, compositor layers
 #   stop        stop the XR side and restore the v71 daemons
@@ -38,6 +42,17 @@ halt() {
 java_tool() { # name class args...
     name=$1; class=$2; shift 2
     spawn "$name" env CLASSPATH="$JAR" app_process /system/bin "$class" "$@"
+}
+
+cms_tool() { # apk data-dir lib-dir
+    spawn cms env LD_LIBRARY_PATH=$HERE/hzlibs:$SYSEXT/lib64:/system/lib64:/vendor/lib64 \
+        CLASSPATH=$JAR:$HERE/cms/CMSHeadset.apk:$HERE/cms/com.oculus.os.platform.jar:$HERE/cms/hzos-framework.jar \
+        app_process /system/bin CmsHost "$@"
+}
+
+settings_disabled() { # the hosted v71 Settings declares OVRRemoteService too and must not compete with CMS
+    pm path com.oculus.panelapp.settings >/dev/null 2>&1 || return 0
+    pm list packages -d 2>/dev/null | grep -qx "package:com.oculus.panelapp.settings"
 }
 
 wait_service() {
@@ -315,20 +330,59 @@ client)
     logcat -d -s FlatXr | tail -25
     ;;
 
+power)
+    java_tool power VrPowerManagerService
+    wait_service oculus.internal.power.IVrPowerManager/default
+    ;;
+power-stop) halt power ;;
+
+cms)
+    if [ "$2" = stop ]; then halt cms; exit 0; fi
+    if [ "$(getprop persist.ovr.skipctrlfwupdate)" != "true" ]; then
+        echo "refusing CMS: set 'setprop persist.ovr.skipctrlfwupdate true' first"
+        echo "(CMSHeadset reads it once when its library loads; without it the controller firmware updater may run)"
+        exit 1
+    fi
+    if ! settings_disabled; then
+        echo "refusing CMS: com.oculus.panelapp.settings is installed and still enabled"
+        echo "run: pm disable-user --user 0 com.oculus.panelapp.settings"
+        exit 1
+    fi
+    if pm path com.oculus.panelapp.settings >/dev/null 2>&1; then
+        am force-stop com.oculus.panelapp.settings
+        if [ -n "$(pidof com.oculus.panelapp.settings)" ]; then
+            echo "refusing CMS: com.oculus.panelapp.settings is still running"
+            exit 1
+        fi
+    fi
+    service check oculus.internal.power.IVrPowerManager/default | grep -q ': found' \
+        || { echo "refusing CMS: IVrPowerManager is not published (run '$0 power' first)"; exit 1; }
+    for file in $HERE/cms/CMSHeadset.apk $HERE/cms/com.oculus.os.platform.jar $HERE/cms/hzos-framework.jar; do
+        [ -f "$file" ] || { echo "missing $file (push the staged cms directory first)"; exit 1; }
+    done
+    mkdir -p $HERE/cms-data
+    cms_tool $HERE/cms/CMSHeadset.apk $HERE/cms-data $HERE/hzlibs
+    sleep 3
+    tail -12 "$HERE/cms.log" 2>/dev/null
+    ;;
+
 status)
     for name in settingsserver vrfocusserver ipchelper vwrstub vrdevice runtimeipcbroker mrsystemservice; do
         running $name && echo "up    $name" || { echo "DOWN  $name"; tail -2 "$HERE/$name.log" 2>/dev/null; }
     done
+    for name in power cms; do
+        running $name && echo "up    $name" || echo "off   $name $(tail -1 "$HERE/$name.log" 2>/dev/null)"
+    done
     pid=$(pidof com.oculus.vrruntimeservice)
     echo "com.oculus.vrruntimeservice pid: ${pid:-none}"
-    service list | grep -iE 'PreferencesService|vrfocus|vrdevice|runtimeipc|tracking'
+    service list | grep -iE 'PreferencesService|vrfocus|vrdevice|runtimeipc|tracking|IVrPowerManager|OVRRemoteService|cm_wifi|cms_hmd_rpc'
     echo "layers:"; dumpsys SurfaceFlinger --list | grep -iE 'vr_compositor|hzos_flat' || echo "  no vr_compositor layer"
     logcat -d -s HzosXrRuntime HzosXrSurface OsSdk RuntimeIpcManager RuntimeIpcBroker VrRuntimeService | tail -30
     ;;
 
 stop)
     am force-stop com.hzos.flatxr; am stop-service -n $SERVICE >/dev/null 2>&1; am force-stop $RUNTIME
-    for name in mrsystemservice runtimeipcbroker vrdevice ipchelper vwrstub vrfocusserver settingsserver; do halt $name; done
+    for name in cms power mrsystemservice runtimeipcbroker vrdevice ipchelper vwrstub vrfocusserver settingsserver; do halt $name; done
     if [ -d /data/oculus/preferences.v71 ]; then
         rm -rf /data/oculus/preferences.v210; mv /data/oculus/preferences /data/oculus/preferences.v210
         mv /data/oculus/preferences.v71 /data/oculus/preferences
@@ -345,5 +399,5 @@ apex)
     nsenter -t 1 -m -- mount -t ext4 -o ro,loop "$HERE/apex_payload.img" /apex/com.meta.xr && ls /apex/com.meta.xr
     ;;
 
-*) sed -n '2,15p' "$0" ;;
+*) sed -n '2,17p' "$0" ;;
 esac
