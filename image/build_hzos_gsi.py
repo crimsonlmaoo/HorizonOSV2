@@ -29,6 +29,7 @@ DEFAULT_V71 = REPO / "artifacts" / "ota" / "extracted" / "q2_51203760112800150"
 DEFAULT_UI = REPO / "artifacts" / "v71-ui" / "51203760112800150"
 DEFAULT_SHELL = REPO / "ui" / "hzos-shell" / "build" / "hzos-shell-debug.apk"
 DEFAULT_OUTPUT = REPO / "artifacts" / "gsi" / "hzos-gsi-test.img"
+DEFAULT_SETRO_HELPER = REPO / "artifacts" / "xr" / "stage" / "tools" / "setro"
 JARS = (
     "com.oculus.os.platform.jar",
     "ocui.jar",
@@ -149,6 +150,10 @@ def main() -> int:
                         help="optional genuine com.android.btservices .apex input; never repacked by this script")
     parser.add_argument("--btservices-apex-sha256",
                         help="required pinned SHA-256 for --btservices-apex")
+    parser.add_argument("--btservices-flat-fallback", action="store_true",
+                        help="expose the flattened Bluetooth APEX with ro.apex.updatable=false and grant runtime permissions")
+    parser.add_argument("--setro-helper", type=Path, default=DEFAULT_SETRO_HELPER,
+                        help="existing tested ARM64 setro helper used by --btservices-flat-fallback")
     args = parser.parse_args()
 
     base = args.base.resolve()
@@ -157,6 +162,7 @@ def main() -> int:
     shell_apk = args.shell_apk.resolve()
     output = args.output.resolve()
     btservices_apex = args.btservices_apex.resolve() if args.btservices_apex else None
+    btservices_flat_fallback = bool(args.btservices_flat_fallback)
     allowed_output = (REPO / "artifacts" / "gsi").resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -167,6 +173,8 @@ def main() -> int:
         die("--extra-mib must be non-negative")
     if bool(btservices_apex) != bool(args.btservices_apex_sha256):
         die("--btservices-apex and --btservices-apex-sha256 must be supplied together")
+    if btservices_apex and btservices_flat_fallback:
+        die("choose either a genuine Bluetooth APEX or --btservices-flat-fallback")
     btservices_apex_sha = None
     if btservices_apex:
         if not btservices_apex.is_file() or btservices_apex.suffix.lower() != ".apex":
@@ -186,6 +194,12 @@ def main() -> int:
                     die("Bluetooth APEX manifest does not name com.android.btservices")
         except (OSError, zipfile.BadZipFile) as error:
             die(f"cannot inspect Bluetooth APEX archive: {error}")
+    fallback_helper = args.setro_helper.resolve() if btservices_flat_fallback else None
+    fallback_helper_sha = None
+    if btservices_flat_fallback:
+        if not fallback_helper or not fallback_helper.is_file():
+            die(f"tested setro helper missing for Bluetooth fallback: {fallback_helper}")
+        fallback_helper_sha = sha256_file(fallback_helper)
     if not shell_apk.is_file():
         die(f"HZOS Shell APK is missing: {shell_apk}")
     manifest_path = ui_root / "manifest.json"
@@ -233,6 +247,14 @@ def main() -> int:
     ]
     if btservices_apex:
         expected_targets.append("/system/apex/com.android.btservices.apex")
+    fallback_targets = []
+    if btservices_flat_fallback:
+        fallback_targets = [
+            "/system/bin/hzos_setro",
+            "/system/bin/hzos-btservices-grants.sh",
+            "/system/etc/init/btservices-apexflat.rc",
+        ]
+        expected_targets.extend(fallback_targets)
     collisions = sorted(set(expected_targets) & base_paths)
     if collisions:
         die("refusing to overwrite base GSI paths: " + ", ".join(collisions))
@@ -241,6 +263,13 @@ def main() -> int:
     skipped_removals = [path for path in NEUTRALIZE_APKS if path not in base_paths]
     wsl_shell = run_wsl_path(shell_apk)
     wsl_btservices_apex = run_wsl_path(btservices_apex) if btservices_apex else None
+    wsl_fallback_helper = run_wsl_path(fallback_helper) if fallback_helper else None
+    fallback_rc = REPO / "image" / "btservices-apexflat.rc"
+    fallback_grants = REPO / "image" / "btservices-grants.sh"
+    if btservices_flat_fallback and (not fallback_rc.is_file() or not fallback_grants.is_file()):
+        die("Bluetooth fallback init rc or grant script is missing")
+    wsl_fallback_rc = run_wsl_path(fallback_rc) if btservices_flat_fallback else None
+    wsl_fallback_grants = run_wsl_path(fallback_grants) if btservices_flat_fallback else None
     wsl_audio = run_wsl_path((ui_root / "files" / "product" / "media" / "audio").resolve())
     wsl_system_ext = run_wsl_path(v71_root / "system_ext.img")
     wsl_product = run_wsl_path(v71_root / "product.img")
@@ -275,6 +304,14 @@ def main() -> int:
         "  test -s \"$work/stage/$jar\"",
         "done",
     ]
+    if btservices_flat_fallback:
+        bash.extend(
+            [
+                f"cp {shlex.quote(wsl_fallback_helper or '')} \"$work/stage/hzos_setro\"",
+                f"cp {shlex.quote(wsl_fallback_grants or '')} \"$work/stage/hzos-btservices-grants.sh\"",
+                f"cp {shlex.quote(wsl_fallback_rc or '')} \"$work/stage/btservices-apexflat.rc\"",
+            ]
+        )
     if bootanimation:
         partition, source_path = bootanimation
         wsl_partition_image = {"product": wsl_product, "system_ext": wsl_system_ext, "system": wsl_system}[partition]
@@ -373,6 +410,22 @@ def main() -> int:
                 f"ea_set -f {wsl_work}/stage/system-file.context {btservices_apex_target} security.selinux",
             ]
         )
+    if btservices_flat_fallback:
+        fallback_files = [
+            ("hzos_setro", fallback_targets[0], "0100755"),
+            ("hzos-btservices-grants.sh", fallback_targets[1], "0100755"),
+            ("btservices-apexflat.rc", fallback_targets[2], "0100644"),
+        ]
+        for staged_name, target, mode in fallback_files:
+            commands.extend(
+                [
+                    f"write {wsl_work}/stage/{staged_name} {target}",
+                    f"set_inode_field {target} mode {mode}",
+                    f"set_inode_field {target} uid 0",
+                    f"set_inode_field {target} gid 0",
+                    f"ea_set -f {wsl_work}/stage/system-file.context {target} security.selinux",
+                ]
+            )
     boot_target = None
     if bootanimation:
         boot_target = "/system/product/media/bootanimation.zip"
@@ -452,7 +505,8 @@ def main() -> int:
         "validation": "e2fsck -fn passed on the copied output image",
         "added_paths": [shell_target, *jar_targets, permissions_target, *audio_targets]
                        + ([boot_target] if boot_target else [])
-                       + ([btservices_apex_target] if btservices_apex_target else []),
+                       + ([btservices_apex_target] if btservices_apex_target else [])
+                       + fallback_targets,
         "neutralized_apk_paths": removal_paths,
         "not_found_removal_candidates": skipped_removals,
         "v71_standalone_audio_files": len(audio_records),
@@ -461,6 +515,18 @@ def main() -> int:
         "btservices_apex": ({"path": str(btservices_apex), "size_bytes": btservices_apex.stat().st_size,
                               "sha256": btservices_apex_sha, "pinned_sha256": args.btservices_apex_sha256.lower()}
                              if btservices_apex else None),
+        "btservices_flat_fallback": ({
+            "mode": "ro.apex.updatable=false",
+            "helper_sha256": fallback_helper_sha,
+            "runtime_permissions": [
+                "BLUETOOTH_CONNECT", "BLUETOOTH_SCAN", "BLUETOOTH_ADVERTISE", "READ_CONTACTS", "WRITE_CONTACTS",
+                "READ_CALL_LOG", "WRITE_CALL_LOG", "READ_SMS", "RECEIVE_SMS", "SEND_SMS", "GET_ACCOUNTS",
+                "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "POST_NOTIFICATIONS", "READ_EXTERNAL_STORAGE",
+                "WRITE_EXTERNAL_STORAGE",
+            ],
+        } if btservices_flat_fallback else None),
+        "btservices_mode": ("flat-property-fallback" if btservices_flat_fallback else
+                            "pinned-apex" if btservices_apex else None),
         "oculus_native_libraries_injected": [],
         "vrshell_manifest_uses_library": [],
         "library_xml": "com.oculus.os.platform",
@@ -469,6 +535,7 @@ def main() -> int:
             "The GSI's TrebleDroid-patched init forces ro.apex.updatable=true (LoadProperties sets new_value=\"true\" unconditionally), so build.prop overrides cannot collapse the two mount namespaces. The boot image must mount the flattened APEXes in PID1's default namespace after enter_default_mount_ns; tools/device/build_diagnostic_gsi_boot.py does this by binding the static apex helper over /system/bin/apexd and exec'ing the real apexd afterwards.",
             "VrShell declares no <uses-library> in its stock manifest; registering com.oculus.os.platform as a shared library does not add it to a regular app class loader. A locally patched VrShell manifest adding <uses-library android:name=\"com.oculus.os.platform\" android:required=\"false\"/> loads the Oculus classes; execution then blocks on missing Oculus binder services (PreferencesService, vrfocus).",
             "No Oculus .so files were copied; VrShell's native libraries are embedded in its APK, while system_ext services/HAL libraries are not safe to overlay onto this GSI.",
+            *(["Bluetooth fallback sets ro.apex.updatable=false and runs boot-time runtime permission grants. This selects flattened APEX handling, so apexd-backed service registration and APEX updates are unavailable; reboot to stock to roll back."] if btservices_flat_fallback else []),
         ],
     }
     report_path = output.with_suffix(".json")

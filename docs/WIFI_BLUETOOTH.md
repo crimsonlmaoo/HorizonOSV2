@@ -305,7 +305,8 @@ Pass: no `could not find firmware for wlan/qca_cld/wlan_mac.bin`, and `/persist`
 | b. Real APEX | Build `com.android.btservices` from the GSI's own directory with `apexer` and a local test key into `/system/apex` | Cleanest, no side effects. The helper only skips `<name>.capex`, so it must also skip `.apex` |
 | c. System app | Copy the APK to `/system/app/Bluetooth` with `lib/arm64/libbluetooth_jni.so` and the allowlist XML | Last resort. `libstatssocket.so` and `libnativehelper.so` are not in `/system/lib64`, so linking is uncertain |
 
-**Updated 2026-12-31:** go straight to (b), see [Bluetooth (B4)](#bluetooth-b4-recommended-change). The original advice was:
+**Original 2026-12-31 recommendation (superseded by the P2(a) fallback below):** go straight to (b), see
+[Bluetooth (B4)](#bluetooth-b4-recommended-change). The original advice was:
 
 Use (a) first, then (b). Do this in `image/build_hzos_gsi.py`: on the headset the system partition was reported full
 (`hzxr.sh`). A full HZOS build with normal APEXes does not have this problem. Whichever option is chosen, the B1 device run
@@ -589,3 +590,33 @@ Remove the hand-made symlink first, or W10 and W11 prove nothing:
 - Wi-Fi routing is source-built into `artifacts/gsi/hzos-gsi-wifi-settings-v1.img` (2,658,643,968 bytes; `e2fsck -fn`
   passed); SHA-256: `dcc3a7303bcdd0fbf804416aeb1f973918c70e7732d6dd7832dda0b872394116`. Device-side launch, XR keyboard behavior,
   joining, and Bluetooth remain unverified because this work was offline-only.
+
+### Bluetooth P2(a) fallback (2026-12-31 follow-up)
+
+This follow-up supersedes the earlier recommendation to require a genuine prebuilt APEX.
+
+The local PC has no `apexer`, `avbtool`, or `e2fsdroid` in WSL, the Android SDK, or the checked host tool paths. No system-wide
+software was installed and no license was accepted. Per the authorized fallback, the GSI uses the base image's flattened
+`com.android.btservices` module with `ro.apex.updatable=false`.
+
+`image/build_hzos_gsi.py --btservices-flat-fallback` stages:
+
+- `/system/bin/hzos_setro`, copied unchanged from the existing staged helper (SHA-256
+  `250738ff1868e92d7b5c0553e757d6d06c94026fe04981c5de6c9b52b20ad05d`);
+- `/system/etc/init/btservices-apexflat.rc`, which runs that helper at `post-fs-data`, before zygote;
+- `/system/bin/hzos-btservices-grants.sh`, which grants the three Bluetooth runtime permissions and the 13 denied
+  permissions listed in the device-run addendum after `sys.boot_completed=1`.
+
+The corrected build is `artifacts/gsi/hzos-gsi-wifi-bt-flatfallback-v2.img` (2,658,643,968 bytes; `e2fsck -fn` passed),
+SHA-256 `47476e2f90e1e3fce11d08c124630a759be2d98cc50cdac2b855b185c8a7165c`. It includes the XR Wi-Fi Settings route. Use it
+with `artifacts/boot/hzos-diagnostic-v139-apex-skip.img` (SHA-256
+`d053aa04dc020cc96d21cc0eda292e413d1f09d26a18859543af75b6236491d3`); that helper leaves real `.apex` and `.capex` modules
+to `apexd` if added later.
+
+This fallback has the measured P2(a) side effects: PackageManager uses the flattened APEX view, `apexservice`/APEX-declared
+system services can be unavailable, flattened-module apps may appear, and APEX updates are unavailable. Roll back with a full
+reboot to stock; the device addendum records that a framework-only `hzxr.sh restart` after restoring the property did not
+recover `apexservice` reliably.
+
+The old `hzos-gsi-wifi-bt-flatfallback-v1.img`, created during helper evaluation, is superseded; use v2. Device boot, init
+property mutation, grants, Bluetooth `STATE_ON`, XR Wi-Fi keyboard behavior and network join remain unverified.
