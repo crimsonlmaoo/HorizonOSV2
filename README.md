@@ -29,6 +29,8 @@ flashed.
 | v71 system sounds | 🟢 Staged | 249 audio files staged and pushed (`docs/V71_SOUNDS.md`); audible check not exhaustively listened to |
 | Window manager (separate app windows, close button, dock/shell separate) | 🟢 Working | Apps launched from HZOS Shell open as their own movable XR windows (own VirtualDisplay + 1280x848 swapchain, FlatXr title bar with grip + X close, up to 4); gaze tap/hold/drag input goes to the app display; X close force-stops the app via `ActivityManager.forceStopPackage`; shell panel + dock stay separate (`docs/XR_SHELL.md`) |
 | Android Settings in an XR window | 🟢 Working | `android.settings.SETTINGS` launched through the window manager opens `SettingsHomepageActivity` on its own display/quad and closes cleanly (`docs/XR_SHELL.md`, `docs/SETTINGS_APP.md`) |
+| Wi-Fi | 🟠 Partial | Enabled and scanning on the GSI (19 scan-result lines); no network joined yet (`docs/WIFI_BLUETOOTH.md`) |
+| Bluetooth | 🟠 Partial (test-only RAM path) | With `ro.apex.updatable=false` + runtime permission grants, adapter reaches `state: ON`; not in the image yet; controller pairing still needs `OVRRemoteService`/`CMSHeadset` (`docs/WIFI_BLUETOOTH.md`) |
 | Touch controllers (6DoF controllers, buttons, pairing) | 🔴 Not working | Runtime reports `no controllers connected` and falls back to hand mode; no Touch controller poses/buttons reach the runtime |
 | Hand tracking | 🔴 Blocked | Hand prefs seeded, PAL endpoints published, MR service connected, but the runtime waits forever for the VROS hand-mode response; tracker engine stays `CREATED` with 0 fps (`docs/HAND_TRACKING_VROS.md`) |
 | Identity / attestation | 🟠 Planned | Authentic hardware-backed attestation and normal account sign-in only; no spoofing or bypass (`docs/IDENTITY.md`) |
@@ -140,7 +142,8 @@ sh /data/local/tmp/hzxr/tools/hzxr.sh stop           # stop XR, restore v71 daem
 - **XR & shell**: [docs/XR_SHELL.md](docs/XR_SHELL.md) · [docs/XR_BRINGUP.md](docs/XR_BRINGUP.md) · [docs/DOCK_XR_TRACKING.md](docs/DOCK_XR_TRACKING.md)
 - **v71 UI hosting**: [docs/V71_SHELL_HOST.md](docs/V71_SHELL_HOST.md) · [docs/V71_ANYTIME_BAR.md](docs/V71_ANYTIME_BAR.md) · [docs/V71_NAVBAR.md](docs/V71_NAVBAR.md) · [docs/V71_SOUNDS.md](docs/V71_SOUNDS.md) · [docs/UI_PORT.md](docs/UI_PORT.md) · [docs/QUEST_UI_REFERENCE.md](docs/QUEST_UI_REFERENCE.md)
 - **Tracking / runtime**: [docs/TRACKING_BRINGUP.md](docs/TRACKING_BRINGUP.md) · [docs/HAND_TRACKING_VROS.md](docs/HAND_TRACKING_VROS.md) · [docs/MEMORYBROKER_FIX.md](docs/MEMORYBROKER_FIX.md) · [docs/MEMORYBROKER_PERMS.md](docs/MEMORYBROKER_PERMS.md)
-- **Settings / apps**: [docs/V71_SETTINGS_PLAN.md](docs/V71_SETTINGS_PLAN.md) · [docs/SETTINGS_APP.md](docs/SETTINGS_APP.md) · [docs/APP_WINDOWS.md](docs/APP_WINDOWS.md) · [docs/APPS_PAGE.md](docs/APPS_PAGE.md)
+- **Settings / apps**: [docs/V71_SETTINGS_PLAN.md](docs/V71_SETTINGS_PLAN.md) · [docs/V71_NOTIFICATIONS.md](docs/V71_NOTIFICATIONS.md) · [docs/SETTINGS_APP.md](docs/SETTINGS_APP.md) · [docs/APP_WINDOWS.md](docs/APP_WINDOWS.md) · [docs/APPS_PAGE.md](docs/APPS_PAGE.md)
+- **Radios / connectivity**: [docs/WIFI_BLUETOOTH.md](docs/WIFI_BLUETOOTH.md) · [tools/diag_wifi_bt.sh](tools/diag_wifi_bt.sh)
 - **Boot / system**: [docs/KERNEL_BOOT.md](docs/KERNEL_BOOT.md) · [docs/IMAGE_SURGERY.md](docs/IMAGE_SURGERY.md) · [docs/ANDROID_BUILD.md](docs/ANDROID_BUILD.md) · [docs/LEGACY_GSI_PORT.md](docs/LEGACY_GSI_PORT.md)
 - **Project tracking**: [docs/WORKSTREAMS.md](docs/WORKSTREAMS.md) (chronological device-round log) · [docs/ROADMAP.md](docs/ROADMAP.md)
 
