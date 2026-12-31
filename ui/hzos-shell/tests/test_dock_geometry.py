@@ -105,6 +105,9 @@ class DockGeometryHarness {
         # Secondary-display feature: needed for ActivityOptions.setLaunchDisplayId() (VR shell display).
         self.assertIn("android.software.activities_on_secondary_displays", script)
         self.assertIn("/data/local/hzos/multidisplay.xml", script)
+        # public.libraries.txt is rebuilt as GSI base + one HZOS block (no duplicate rows on re-install).
+        self.assertIn("hzos_libs.txt", script)
+        self.assertIn("public.libraries-*.txt", script)
         self.assertIn("android.software.activities_on_secondary_displays", (SHELL.parents[1] / "xr" / "stage.py").read_text(
             encoding="utf-8"))
 

@@ -100,6 +100,19 @@ Fix (runtime/OS compatibility patch, local testing only):
   `apexd` is a disabled one-shot in the v137 boot image and system_server waits on
   `apexservice`; a full DSU reboot (`boot_kernel_gsi.py` flow) is the known-good path.
 
+### `public.libraries.txt` re-install fix (found while re-running `hzxr.sh install`)
+
+The old install block stripped only the two `# HZOS XR public libraries` marker
+lines from `/system/etc/public.libraries.txt` before appending the HZOS libraries
+again. Every install therefore added ~20 duplicate lines; after many runs the 100 %
+full `/system` ext4 could no longer grow the file and truncated it at 12288 bytes in
+the middle of `libhzos_reportstatsevent.meta.so` (the first copy was still complete,
+so existing apps kept working, but one `app_process` start aborted with
+`Error preloading public library ...`). `hzxr.sh install` now rebuilds the file as
+the GSI base lines + exactly one HZOS block (awk removes any previous line whose first
+token is a staged HZOS library name). On the device the file was rewritten to the
+canonical 53 lines / 1326 bytes and `am get-current-user` / `pm` run cleanly.
+
 ## Device verification (2026-12-30/31, Quest 2 1WMHHB66CG1417, GSI + `hzxr.sh start`)
 
 Both entry points were verified on the booted GSI with the v2.10 runtime running:

@@ -143,8 +143,12 @@ install)
     # "Error preloading public library libhzos.meta.so ... not found" (device-tested 2026-12-30).
     # Zygote reads the list once, so a *reboot* is needed for a newly added block to take effect.
     if [ -f /system/etc/public.libraries.txt ] && ls "$HERE"/system_ext/etc/public.libraries-*.txt >/dev/null 2>&1; then
-        grep -v '^# HZOS XR public libraries$' /system/etc/public.libraries.txt \
-            | grep -v '^# end HZOS XR public libraries$' > "$HERE/public.libraries.tmp"
+        # Drop every line belonging to a previous HZOS block (not only the markers): the old version left the
+        # library lines behind, so each install duplicated ~20 lines until the 100%-full /system ext4 truncated
+        # the file at a 4 KiB boundary (seen on device: 16 copies, cut mid-line). Rebuild GSI base + one block.
+        cat "$HERE"/system_ext/etc/public.libraries-*.txt > "$HERE/hzos_libs.txt"
+        awk 'NR==FNR { names[$1]=1; next } /^#/ { next } NF && !($1 in names) { print }' \
+            "$HERE/hzos_libs.txt" /system/etc/public.libraries.txt > "$HERE/public.libraries.tmp"
         {
             cat "$HERE/public.libraries.tmp"
             echo '# HZOS XR public libraries'
