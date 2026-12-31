@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import uuid
+import zipfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -128,6 +129,14 @@ def safe_debugfs_path(value: str) -> str:
     return value
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, default=DEFAULT_BASE, help="read-only raw ext4 base GSI")
@@ -136,6 +145,10 @@ def main() -> int:
     parser.add_argument("--shell-apk", type=Path, default=DEFAULT_SHELL, help="HZOS Shell APK to preinstall")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="output path under artifacts/gsi/")
     parser.add_argument("--extra-mib", type=int, default=64, help="additional ext4 capacity (default: 64 MiB)")
+    parser.add_argument("--btservices-apex", type=Path,
+                        help="optional genuine com.android.btservices .apex input; never repacked by this script")
+    parser.add_argument("--btservices-apex-sha256",
+                        help="required pinned SHA-256 for --btservices-apex")
     args = parser.parse_args()
 
     base = args.base.resolve()
@@ -143,6 +156,7 @@ def main() -> int:
     ui_root = args.ui_root.resolve()
     shell_apk = args.shell_apk.resolve()
     output = args.output.resolve()
+    btservices_apex = args.btservices_apex.resolve() if args.btservices_apex else None
     allowed_output = (REPO / "artifacts" / "gsi").resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -151,6 +165,27 @@ def main() -> int:
         die(f"output must stay under {allowed_output}")
     if args.extra_mib < 0:
         die("--extra-mib must be non-negative")
+    if bool(btservices_apex) != bool(args.btservices_apex_sha256):
+        die("--btservices-apex and --btservices-apex-sha256 must be supplied together")
+    btservices_apex_sha = None
+    if btservices_apex:
+        if not btservices_apex.is_file() or btservices_apex.suffix.lower() != ".apex":
+            die("--btservices-apex must be an existing .apex file; .capex and flattened directories are not accepted")
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", args.btservices_apex_sha256 or ""):
+            die("--btservices-apex-sha256 must be a 64-character SHA-256")
+        btservices_apex_sha = sha256_file(btservices_apex)
+        if btservices_apex_sha.lower() != args.btservices_apex_sha256.lower():
+            die("Bluetooth APEX SHA-256 does not match the pinned input hash")
+        try:
+            with zipfile.ZipFile(btservices_apex) as archive:
+                names = set(archive.namelist())
+                required = {"apex_manifest.pb", "apex_payload.img", "apex_pubkey"}
+                if not required.issubset(names):
+                    die("Bluetooth APEX is missing apex_manifest.pb, apex_payload.img, or apex_pubkey")
+                if b"com.android.btservices" not in archive.read("apex_manifest.pb"):
+                    die("Bluetooth APEX manifest does not name com.android.btservices")
+        except (OSError, zipfile.BadZipFile) as error:
+            die(f"cannot inspect Bluetooth APEX archive: {error}")
     if not shell_apk.is_file():
         die(f"HZOS Shell APK is missing: {shell_apk}")
     manifest_path = ui_root / "manifest.json"
@@ -196,6 +231,8 @@ def main() -> int:
         "/system/system_ext/etc/permissions/hzos-oculus-framework-libraries.xml",
         *[f"/system/system_ext/framework/{jar}" for jar in JARS],
     ]
+    if btservices_apex:
+        expected_targets.append("/system/apex/com.android.btservices.apex")
     collisions = sorted(set(expected_targets) & base_paths)
     if collisions:
         die("refusing to overwrite base GSI paths: " + ", ".join(collisions))
@@ -203,6 +240,7 @@ def main() -> int:
     removal_paths = [safe_debugfs_path(path) for path in NEUTRALIZE_APKS if path in base_paths]
     skipped_removals = [path for path in NEUTRALIZE_APKS if path not in base_paths]
     wsl_shell = run_wsl_path(shell_apk)
+    wsl_btservices_apex = run_wsl_path(btservices_apex) if btservices_apex else None
     wsl_audio = run_wsl_path((ui_root / "files" / "product" / "media" / "audio").resolve())
     wsl_system_ext = run_wsl_path(v71_root / "system_ext.img")
     wsl_product = run_wsl_path(v71_root / "product.img")
@@ -229,6 +267,8 @@ def main() -> int:
         f"system_img={shlex.quote(wsl_system)}",
         "mkdir -p \"$work/stage/audio\"",
         "cp \"$shell_apk\" \"$work/stage/HzosShell.apk\"",
+        *([f"cp {shlex.quote(wsl_btservices_apex or '')} \"$work/stage/com.android.btservices.apex\""]
+          if wsl_btservices_apex else []),
         "cp -a \"$audio_src/.\" \"$work/stage/audio/\"",
         "for jar in com.oculus.os.platform.jar ocui.jar oculus-system-services.jar vros-framework.jar; do",
         "  debugfs -R \"dump /framework/$jar $work/stage/$jar\" \"$system_ext_img\" >/dev/null 2>&1",
@@ -321,6 +361,18 @@ def main() -> int:
             f"ea_set -f {wsl_work}/stage/system-file.context {permissions_target} security.selinux",
         ]
     )
+    btservices_apex_target = None
+    if btservices_apex:
+        btservices_apex_target = "/system/apex/com.android.btservices.apex"
+        commands.extend(
+            [
+                f"write {wsl_work}/stage/com.android.btservices.apex {btservices_apex_target}",
+                f"set_inode_field {btservices_apex_target} mode 0100644",
+                f"set_inode_field {btservices_apex_target} uid 0",
+                f"set_inode_field {btservices_apex_target} gid 0",
+                f"ea_set -f {wsl_work}/stage/system-file.context {btservices_apex_target} security.selinux",
+            ]
+        )
     boot_target = None
     if bootanimation:
         boot_target = "/system/product/media/bootanimation.zip"
@@ -398,12 +450,17 @@ def main() -> int:
         "ext4_block_size": block_size,
         "ext4_free_bytes": (free_blocks * block_size) if free_blocks is not None and block_size is not None else None,
         "validation": "e2fsck -fn passed on the copied output image",
-        "added_paths": [shell_target, *jar_targets, permissions_target, *audio_targets] + ([boot_target] if boot_target else []),
+        "added_paths": [shell_target, *jar_targets, permissions_target, *audio_targets]
+                       + ([boot_target] if boot_target else [])
+                       + ([btservices_apex_target] if btservices_apex_target else []),
         "neutralized_apk_paths": removal_paths,
         "not_found_removal_candidates": skipped_removals,
         "v71_standalone_audio_files": len(audio_records),
         "v71_standalone_audio_bytes": audio_bytes,
         "v71_bootanimation": bootanimation,
+        "btservices_apex": ({"path": str(btservices_apex), "size_bytes": btservices_apex.stat().st_size,
+                              "sha256": btservices_apex_sha, "pinned_sha256": args.btservices_apex_sha256.lower()}
+                             if btservices_apex else None),
         "oculus_native_libraries_injected": [],
         "vrshell_manifest_uses_library": [],
         "library_xml": "com.oculus.os.platform",

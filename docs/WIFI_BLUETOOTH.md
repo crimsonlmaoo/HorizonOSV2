@@ -567,3 +567,25 @@ Remove the hand-made symlink first, or W10 and W11 prove nothing:
 4. Wi-Fi scan and join as before, to see that P2P does not disturb the station interface.
 5. With the APEX image on a new DSU: B4 and B8 pass without any `pm grant`, then `cmd bluetooth_manager enable` reaches
    `state: ON`.
+
+### Offline implementation follow-up (2026-12-31)
+
+- `ShellActivity` sends the `/wifi` settings route to Android's own Wi-Fi Settings. The hosted v71 panel is debug-signed and
+  lacks Android's system networking permissions; the Android Settings app owns the privileged connect flow. This route is
+  intended for the headset's XR Settings entry and does not put network credentials in HZOS logs or artifacts.
+- The diagnostic boot helper now skips a flattened APEX when a matching `/system/apex/<name>.apex` **or** `.capex` exists,
+  leaving that module to `apexd` and PackageManager. `artifacts/boot/hzos-diagnostic-v139-apex-skip.img` was built from the
+  existing v134 diagnostic base and passes `bootimg verify`; SHA-256:
+  `d053aa04dc020cc96d21cc0eda292e413d1f09d26a18859543af75b6236491d3`.
+- The local artifact inventory contains the flattened `com.android.btservices` directory but no authentic
+  `com.android.btservices.apex` or `.capex`. The only unrelated APEX file found is `com.android.conscrypt.apex`; it cannot
+  satisfy Bluetooth. Repacking the flattened directory would replace the upstream signature and violate the genuine-APEX
+  requirement, so the new Wi-Fi GSI does not claim Bluetooth support. A genuine, hash-pinned AOSP/LineageOS Bluetooth APEX
+  is still required before building a Bluetooth-capable GSI and using the boot image above.
+- `image/build_hzos_gsi.py` accepts `--btservices-apex <file.apex>` with a required
+  `--btservices-apex-sha256 <official-sha256>`. It checks the exact pinned bytes and the APEX archive's package name and
+  required entries, then stages the APEX unchanged at `/system/apex/com.android.btservices.apex` and records its size/hash in
+  the image report. The caller still needs to document the legitimate upstream source for that pinned hash.
+- Wi-Fi routing is source-built into `artifacts/gsi/hzos-gsi-wifi-settings-v1.img` (2,658,643,968 bytes; `e2fsck -fn`
+  passed); SHA-256: `dcc3a7303bcdd0fbf804416aeb1f973918c70e7732d6dd7832dda0b872394116`. Device-side launch, XR keyboard behavior,
+  joining, and Bluetooth remain unverified because this work was offline-only.

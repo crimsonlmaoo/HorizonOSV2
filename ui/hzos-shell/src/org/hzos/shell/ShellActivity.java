@@ -429,6 +429,8 @@ public class ShellActivity extends Activity implements PanelSession.Listener, No
         }
         closeNotifications();
         // hzxr.sh disables v71 Settings while the v2.10 controller service runs (their Binder calls collide).
+        // Android Settings owns Wi-Fi configuration permissions; route the Wi-Fi entry directly there.
+        if (panel == V71Panel.SETTINGS && uri.startsWith("/wifi") && start(androidSettings(uri))) return;
         if (panel == V71Panel.SETTINGS && !isInstalled(panel) && start(androidSettings(uri))) return;
         if (overlay != null && overlay.panel == panel) {
             if (!uri.isEmpty()) overlay.send(PanelWire.deepLink(getPackageName(), uri));

@@ -27,8 +27,8 @@ assets unchanged) this rebuilds two userspace files:
 
 2. /claude-apex-setup.elf (apex_setup.c): in the non-`--bootstrap` run it
    mounts the flattened APEXes into the default namespace but skips modules that
-   also ship as /system/apex/<name>.capex (those are left to the real apexd so
-   PackageManager can scan them), then execs the real /dev/claude-real-apexd.
+   also ship as /system/apex/<name>.apex or .capex (those are left to the real
+   apexd so PackageManager can scan them), then execs the real /dev/claude-real-apexd.
    The `--bootstrap` run keeps mounting all flattened APEXes in the bootstrap
    namespace for early boot.
 
@@ -170,6 +170,8 @@ def patch_helper(text: str) -> str:
     loop_new = loop_old + '''    if (g_skip_compressed) {
       char cp[600];
       snprintf(cp, sizeof(cp), "/system/apex/%s.capex", e->d_name);
+      if (access(cp, F_OK) == 0) continue;
+      snprintf(cp, sizeof(cp), "/system/apex/%s.apex", e->d_name);
       if (access(cp, F_OK) == 0) continue;
     }
 '''
