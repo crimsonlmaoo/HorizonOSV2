@@ -13,7 +13,7 @@ JAVA = SHELL / "src" / "org" / "hzos" / "shell" / "DockGeometry.java"
 
 
 class DockGeometryTests(unittest.TestCase):
-    def test_dock_keeps_its_aspect_ratio_and_maps_pointer_to_cropped_surface(self):
+    def test_dock_keeps_its_aspect_ratio_and_maps_tile_centres_at_runtime_densities(self):
         javac = shutil.which("javac")
         java = shutil.which("java")
         if not javac or not java:
@@ -22,12 +22,36 @@ class DockGeometryTests(unittest.TestCase):
 package org.hzos.shell;
 class DockGeometryHarness {
     public static void main(String[] args) {
-        DockGeometry dock = DockGeometry.fit(1832f, 1920f, 1065, 85);
-        System.out.printf("%.2f %.2f %.2f %.5f %.5f %.2f %s%n", dock.top,
-            dock.bottom - dock.top, dock.right - dock.left,
-            dock.sourceX(dock.right, 1363), dock.sourceY(dock.bottom, 852),
-            dock.shortcutBottomMargin(8f),
-            dock.contains(916f, dock.top) && !dock.contains(916f, dock.top - 1f));
+        int[] densities = {202, 223};
+        float[] tileCentres = {0.735f, 0.792f, 0.849f, 0.906f, 0.963f};
+        for (int density : densities) {
+            int frameWidth = Math.round(1024f * density / 160f);
+            int frameHeight = Math.round(640f * density / 160f);
+            int layerWidth = Math.round(800f * density / 160f);
+            int layerHeight = Math.round(64f * density / 160f);
+            // XrShellActivity runs on FlatXr's 1920x1080 VirtualDisplay; the dock view fills it.
+            DockGeometry dock = DockGeometry.fit(1920f, 1080f, layerWidth, layerHeight);
+            System.out.printf("%d %.2f %.2f %.2f %.2f %.2f %.2f %s", density, dock.top,
+                dock.bottom - dock.top, dock.right - dock.left,
+                dock.panelX(dock.right), dock.panelY(dock.bottom),
+                dock.shortcutBottomMargin(8f),
+                dock.contains(916f, dock.top) && !dock.contains(916f, dock.top - 1f));
+            for (float tileCentre : tileCentres) {
+                float viewX = dock.left + tileCentre * (dock.right - dock.left);
+                float panelX = dock.panelX(viewX);
+                int panelPixelX = Math.round(panelX * layerWidth);
+                int expectedPixelX = Math.round(tileCentre * layerWidth);
+                float viewY = dock.top + 0.5f * (dock.bottom - dock.top);
+                float panelY = dock.panelY(viewY);
+                int panelPixelY = Math.round(panelY * layerHeight);
+                System.out.printf(" %.5f %d %d", panelX, panelPixelX, panelPixelY);
+                if (Math.abs(panelX - tileCentre) > 0.00001f || panelPixelX != expectedPixelX
+                        || Math.abs(panelPixelY - Math.round(layerHeight / 2f)) > 1) {
+                    throw new AssertionError("dock tile centre did not map into the resized layer");
+                }
+            }
+            System.out.println(" " + frameWidth + "x" + frameHeight + " " + layerWidth + "x" + layerHeight);
+        }
     }
 }
 """
@@ -39,14 +63,25 @@ class DockGeometryHarness {
                             str(harness_file)], check=True, capture_output=True, text=True)
             result = subprocess.run([java, "-cp", str(temp), "org.hzos.shell.DockGeometryHarness"],
                                     check=True, capture_output=True, text=True)
-        values = result.stdout.split()
-        self.assertAlmostEqual(float(values[0]), 1773.78, places=1)
-        self.assertAlmostEqual(float(values[1]), 146.22, places=1)
-        self.assertAlmostEqual(float(values[2]), 1832.0, places=1)
-        self.assertAlmostEqual(float(values[3]), 1065 / 1363, places=5)
-        self.assertAlmostEqual(float(values[4]), 85 / 852, places=5)
-        self.assertAlmostEqual(float(values[5]), 154.22, places=1)
-        self.assertEqual(values[6], "true")
+        rows = result.stdout.splitlines()
+        self.assertEqual(len(rows), 2)
+        for row, density, frame, layer, top, height, margin in (
+                (rows[0], 202, "1293x808", "1010x81", 926.02, 153.98, 161.98),
+                (rows[1], 223, "1427x892", "1115x89", 926.78, 153.22, 161.22)):
+            values = row.split()
+            self.assertEqual(int(values[0]), density)
+            self.assertAlmostEqual(float(values[1]), top, places=1)
+            self.assertAlmostEqual(float(values[2]), height, places=1)
+            self.assertAlmostEqual(float(values[3]), 1920.0, places=1)
+            self.assertAlmostEqual(float(values[4]), 1.0, places=5)
+            self.assertAlmostEqual(float(values[5]), 1.0, places=5)
+            self.assertAlmostEqual(float(values[6]), margin, places=1)
+            self.assertEqual(values[7], "true")
+            self.assertEqual(values[-2:], [frame, layer])
+            tile_results = values[8:-2]
+            self.assertEqual(len(tile_results), 15)
+            for index, expected in enumerate((0.735, 0.792, 0.849, 0.906, 0.963)):
+                self.assertAlmostEqual(float(tile_results[index * 3]), expected, places=5)
 
     def test_shell_uses_the_anytime_service_and_no_longer_launches_systembaractivity(self):
         source = (SHELL / "src" / "org" / "hzos" / "shell" / "ShellActivity.java").read_text(
@@ -107,15 +142,20 @@ class DockGeometryHarness {
         self.assertIn("if (fabsf(forwardY) < 0.65f) {", client)
         self.assertIn("initWidgetDefaults(g.widgets)", client)
         self.assertIn("XR shell anchored: panel pos=", client)
+        self.assertIn("nativeSetDockLayerSize", host)
+        self.assertIn('new Intent("com.hzos.flatxr.action.DOCK_RESIZE")', shell)
+        self.assertIn("publishDockLayerSize()", shell)
+        self.assertIn("shellDockLayerWidth", client)
+        self.assertIn("static_cast<float>(layerWidth) / static_cast<float>(layerHeight)", client)
         self.assertIn("q.pose = g.widgets[i].pose;", client)
         # One swapchain per widget (full imageRect: the runtime ignores imageRect.offset).
         self.assertIn("createGlSwapchain(0, kPanelFrameW, kPanelFrameH)", client)
-        self.assertIn("createGlSwapchain(1, kDockFrameW, kDockFrameH)", client)
+        self.assertIn("createGlSwapchain(1, kDockFrameW, kDockSwapchainH)", client)
         self.assertIn("q.subImage.swapchain = g.swapchain[i];", client)
         self.assertIn("q.subImage.imageRect.offset = {0, 0};", client)
         self.assertIn("constexpr int kMaxApps = 4;", client)
         self.assertIn("constexpr int kWidgetCount = 2 + kMaxApps;", client)
-        self.assertIn("XrSwapchain swapchain[kWidgetCount];", client)
+        self.assertIn("XrSwapchain swapchain[kWidgetCount + 1];", client)
         self.assertIn("Widget widgets[kWidgetCount]", client)
         # Shell loop builds one quad per active widget: slot 0 panel, slot 1 dock, slot 2+i app windows.
         self.assertIn("quadCount = 0;", client)
@@ -154,6 +194,10 @@ class DockGeometryHarness {
         client = (root / "xr" / "flatxr" / "flatxr.cpp").read_text(encoding="utf-8")
         self.assertIn("public final class XrInputReceiver extends BroadcastReceiver", receiver)
         self.assertIn('android:name=".XrInputReceiver"', manifest)
+        self.assertIn("ACTION_XR_SCROLL", receiver)
+        self.assertIn("ACTION_XR_BACK", receiver)
+        self.assertIn("host.notificationsOpen", shell)
+        self.assertIn("pane.notifications.scroll(x, y)", shell)
         self.assertIn("org.hzos.shell.action.XR_POINTER", manifest)
         self.assertIn("dispatchTouchEvent(event)", shell)
         self.assertIn("MotionEvent.obtain(downTime, eventTime, action, x, y, 0)", shell)
@@ -181,8 +225,21 @@ class DockGeometryHarness {
         self.assertIn("grab %s", client)
         self.assertIn("uniform float uDrag", client)
         self.assertIn("boxMask(px, vec4(313.0, 49.0, 1606.0, 93.0))", client)
-        self.assertIn("boxMask(px, vec4(0.0, 883.0, 1920.0, 927.0))", client)
-        self.assertIn("float pill = roundedBox(px, vec2(960.0, 905.0), vec2(72.0, 13.0), 13.0);", client)
+        self.assertIn("float dockTitleTop = uDockTop - 44.0;", client)
+        self.assertIn("boxMask(px, vec4(0.0, dockTitleTop, 1920.0, uDockTop))", client)
+        self.assertIn("float pill = roundedBox(px, vec2(960.0, (dockTitleTop + uDockTop) * 0.5)", client)
+        self.assertIn("createControllerActions()", client)
+        self.assertIn("/interaction_profiles/oculus/touch_controller", client)
+        self.assertIn("/user/hand/right/input/aim/pose", client)
+        self.assertIn("/user/hand/left/input/squeeze/value", client)
+        self.assertIn("/user/hand/right/input/squeeze/value", client)
+        self.assertIn("/user/hand/left/input/y/click", client)
+        self.assertIn("/user/hand/right/input/b/click", client)
+        self.assertIn("controllerHaptic(selectedHand)", client)
+        self.assertIn("beginControllerDrag", client)
+        self.assertIn("sendScroll(g.cursorWidget", client)
+        self.assertIn("sendBack(target)", client)
+        self.assertIn("controllerHadPose", client)
 
     def test_xr_window_manager_app_windows_close_and_global_key_filter(self):
         src = SHELL / "src" / "org" / "hzos" / "shell"
@@ -284,6 +341,8 @@ class DockGeometryHarness {
                       build)
         self.assertIn('getResourcesForApplication(SHELL_PACKAGE)', host)
         self.assertIn('getIdentifier("hzos_environment", "raw", SHELL_PACKAGE)', host)
+        self.assertIn("options.inSampleSize = 1", host)
+        self.assertIn("setLocalImePolicy(w.displayId)", host)
         self.assertIn('"debug.hzos.xr.env"', client)
         self.assertIn("XR_KHR_COMPOSITION_LAYER_EQUIRECT_EXTENSION_NAME", client)
         self.assertIn("XR_TYPE_COMPOSITION_LAYER_EQUIRECT_KHR", client)

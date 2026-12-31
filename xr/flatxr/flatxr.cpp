@@ -41,15 +41,18 @@ constexpr int kWidth = 1920, kHeight = 1080;
 // reference (windows ~1.2 m wide at 1 m with 20 dp corners; dock detached ~0.32 m below eyes, tilted ~25 deg).
 constexpr int kShellPanelX = 313, kShellPanelY = 93, kShellPanelW = 1293, kShellPanelH = 808;
 constexpr int kShellTitleH = 44;
-constexpr int kShellDockTop = 927;
+constexpr int kShellDockTitleH = 44;
 constexpr int kPanelFrameX = kShellPanelX, kPanelFrameY = kShellPanelY - kShellTitleH;
 constexpr int kPanelFrameW = kShellPanelW, kPanelFrameH = kShellPanelH + kShellTitleH;
-constexpr int kDockFrameX = 0, kDockFrameY = kShellDockTop - kShellTitleH;
-constexpr int kDockFrameW = kWidth, kDockFrameH = kHeight - kDockFrameY;
+constexpr int kDockFrameX = 0, kDockFrameW = kWidth;
+// The dock swapchain keeps enough rows for the 202 dpi case. Its source crop and hit region follow layerResize.
+constexpr int kDockDesignWidthDp = 800, kDockDesignHeightDp = 64;
+constexpr int kDockSwapchainH = kShellDockTitleH +
+    (kWidth * kDockDesignHeightDp + kDockDesignWidthDp - 1) / kDockDesignWidthDp;
 constexpr float kPanelWidthM = 1.32f;
 constexpr float kPanelHeightM = kPanelWidthM * (float)kPanelFrameH / (float)kPanelFrameW;
 constexpr float kDockWidthM = 1.00f;
-constexpr float kDockHeightM = kDockWidthM * (float)kDockFrameH / (float)kDockFrameW;
+constexpr float kDockHeightM = kDockWidthM * (float)kDockSwapchainH / (float)kDockFrameW;
 constexpr float kPanelCornerPx = 26.0f; // 20 dp of the 1024 dp panel = 25.3 px of 1293 px
 constexpr float kDockCornerPx = 72.0f; // v71 dock bar is a 64 dp-tall pill (~76 px corner radius)
 constexpr float kPanelDistanceM = 1.35f;
@@ -87,11 +90,28 @@ struct AppSlot {
     GLuint tex;      // GL_TEXTURE_EXTERNAL_OES
 };
 
+struct Controller {
+    XrPath userPath;
+    XrSpace aimSpace;
+    bool poseActive;
+    bool poseValid;
+    XrPosef aimPose;
+    float triggerValue;
+    bool triggerPressed;
+    bool gripPressed;
+    XrVector2f thumbstick;
+    bool backPressed;
+};
+
+int shellDockTop();
+
 void widgetGeometry(int widget, int* x, int* y, int* w, int* h, int* titleY1) {
     if (widget == 0) {
         *x = kPanelFrameX; *y = kPanelFrameY; *w = kPanelFrameW; *h = kPanelFrameH; *titleY1 = kShellPanelY;
     } else {
-        *x = kDockFrameX; *y = kDockFrameY; *w = kDockFrameW; *h = kDockFrameH; *titleY1 = kShellDockTop;
+        const int dockTop = shellDockTop();
+        *x = kDockFrameX; *y = dockTop - kShellDockTitleH; *w = kDockFrameW;
+        *h = kHeight - *y; *titleY1 = dockTop;
     }
 }
 
@@ -154,25 +174,47 @@ struct App {
     PFN_xrGetInstanceProcAddr getProc;
     XrInstance instance;
     XrSession session;
+    XrActionSet controllerActionSet;
+    XrAction controllerAimAction, controllerTriggerAction, controllerGripAction;
+    XrAction controllerThumbstickAction, controllerBackAction, controllerHapticAction;
+    Controller controllers[2]; // left, right; action state is queried separately for each hand
+    bool controllerActionsReady;
+    bool controllerProfileSuggested;
+    int controllerHand;
+    bool controllerHadPose;
+    bool controllerTriggerWasDown;
+    bool controllerBackWasDown;
+    long lastControllerScrollMs;
+    int controllerDragWidget;
+    XrVector3f controllerGrabOffset;
+    XrQuaternionf controllerGrabOrientation;
+    XrVector3f controllerRayStart, controllerRayEnd;
+    float controllerRayLength;
+    XrPosef controllerRayViewPose;
+    XrVector2f controllerRayViewStart, controllerRayViewEnd;
+    bool controllerRayProjectionValid;
     XrSpace view;
     XrSpace headSpace; // VIEW space, only created in world mode so the head pose can be logged in LOCAL space
     bool shellAnchored; // shell widgets placed in LOCAL on the first valid level head pose
     Widget widgets[kWidgetCount]; // 0 = v71 shell panel, 1 = dock bar, 2+i = app windows
     AppSlot apps[kMaxApps];
     // [0] = main swapchain (test card / world / desktop / shell panel), [1] = dock bar, [2+i] = app i.
-    XrSwapchain swapchain[kWidgetCount];
-    XrSwapchainImageOpenGLESKHR images[kWidgetCount][8];
-    uint32_t imageCount[kWidgetCount];
-    GLuint framebuffer[kWidgetCount];
+    XrSwapchain swapchain[kWidgetCount + 1]; // extra slot for the controller ray overlay
+    XrSwapchainImageOpenGLESKHR images[kWidgetCount + 1][8];
+    uint32_t imageCount[kWidgetCount + 1];
+    GLuint framebuffer[kWidgetCount + 1];
     // Shell mode: Java SurfaceTexture fed by the HZOS XR VirtualDisplay, sampled as an external OES texture
     // and drawn into the GL swapchain (the runtime's own xrCreateSwapchainAndroidSurfaceKHR path calls old
     // SurfaceTexture entry points that do not exist on Android 14 and are stubbed by xrshim).
     jobject shellTexture;
     JNIEnv* shellEnv;
     jmethodID updateTexImage, attachToGLContext, onShellPointer, onCloseAppWindow, onAppPointer;
+    jmethodID onShellScroll, onShellBack, onAppScroll, onAppBack;
     GLuint shellTex, shellProgram, shellVbo;
     GLint shellSample, shellCursorUniform, shellCursorOnUniform, shellCursorPressedUniform, shellDragUniform;
     GLint shellSrcRectUniform, shellWidgetSizeUniform, shellCornerUniform;
+    GLint shellDockTopUniform;
+    volatile int shellDockLayerWidth, shellDockLayerHeight;
     // App window shader (title bar + close button + app external texture).
     GLuint appProgram;
     GLint appSample, appWidgetSizeUniform, appCursorUniform, appCursorOnUniform, appPressedUniform;
@@ -198,6 +240,25 @@ struct App {
     EGLConfig config;
     EGLContext context;
 } g;
+
+int shellDockTop() {
+    const int layerWidth = g.shellDockLayerWidth;
+    const int layerHeight = g.shellDockLayerHeight;
+    // Anytime is an 800 x 64 dp layer. Use that documented design ratio only until the service sends layerResize;
+    // after that the actual v71 pixel dimensions (which scale with display density) define the dock crop.
+    const float layerAspect = layerWidth > 0 && layerHeight > 0
+        ? static_cast<float>(layerWidth) / static_cast<float>(layerHeight)
+        : static_cast<float>(kDockDesignWidthDp) / static_cast<float>(kDockDesignHeightDp);
+    int top = kHeight - static_cast<int>(lroundf(static_cast<float>(kWidth) / layerAspect));
+    if (top < kShellDockTitleH + 1) top = kShellDockTitleH + 1;
+    if (top >= kHeight) top = kHeight - 1;
+    return top;
+}
+
+float shellDockWidgetHeightM() {
+    const int frameTop = shellDockTop() - kShellDockTitleH;
+    return kDockWidthM * static_cast<float>(kHeight - frameTop) / static_cast<float>(kDockFrameW);
+}
 
 bool check(XrResult result, const char* what) {
     if (XR_SUCCEEDED(result)) {
@@ -313,6 +374,86 @@ bool createInstance() {
     return create && check(create(&info, &g.instance), "xrCreateInstance");
 }
 
+bool createControllerActions() {
+    auto stringToPath = XR(xrStringToPath);
+    auto createSet = XR(xrCreateActionSet);
+    auto createAction = XR(xrCreateAction);
+    if (!stringToPath || !createSet || !createAction) return false;
+
+    const char* handNames[2] = {"/user/hand/left", "/user/hand/right"};
+    for (int i = 0; i < 2; ++i) {
+        if (XR_FAILED(stringToPath(g.instance, handNames[i], &g.controllers[i].userPath))) {
+            LOGE("cannot create OpenXR hand path %s", handNames[i]);
+            return false;
+        }
+    }
+    XrActionSetCreateInfo setInfo{XR_TYPE_ACTION_SET_CREATE_INFO};
+    strcpy(setInfo.actionSetName, "hzos_controller");
+    strcpy(setInfo.localizedActionSetName, "HZOS Touch Controller");
+    if (!check(createSet(g.instance, &setInfo, &g.controllerActionSet), "xrCreateActionSet Touch")) return false;
+
+    const XrPath hands[2] = {g.controllers[0].userPath, g.controllers[1].userPath};
+    auto create = [&](const char* name, const char* localized, XrActionType type, XrAction* out) {
+        XrActionCreateInfo info{XR_TYPE_ACTION_CREATE_INFO};
+        info.actionType = type;
+        info.countSubactionPaths = 2;
+        info.subactionPaths = hands;
+        strcpy(info.actionName, name);
+        strcpy(info.localizedActionName, localized);
+        return check(createAction(g.controllerActionSet, &info, out), name);
+    };
+    if (!create("aim_pose", "Aim pose", XR_ACTION_TYPE_POSE_INPUT, &g.controllerAimAction) ||
+        !create("trigger", "Trigger", XR_ACTION_TYPE_FLOAT_INPUT, &g.controllerTriggerAction) ||
+        !create("grip", "Grip", XR_ACTION_TYPE_FLOAT_INPUT, &g.controllerGripAction) ||
+        !create("thumbstick", "Thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT, &g.controllerThumbstickAction) ||
+        !create("back", "Back", XR_ACTION_TYPE_BOOLEAN_INPUT, &g.controllerBackAction) ||
+        !create("haptic", "Click haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT, &g.controllerHapticAction)) {
+        return false;
+    }
+
+    XrPath profile = XR_NULL_PATH;
+    if (XR_FAILED(stringToPath(g.instance, "/interaction_profiles/oculus/touch_controller", &profile))) {
+        LOGE("cannot create Oculus Touch interaction profile path");
+        return false;
+    }
+    struct ComponentBinding { const char* path; XrAction action; };
+    const ComponentBinding components[] = {
+        {"/user/hand/left/input/aim/pose", g.controllerAimAction},
+        {"/user/hand/right/input/aim/pose", g.controllerAimAction},
+        {"/user/hand/left/input/trigger/value", g.controllerTriggerAction},
+        {"/user/hand/right/input/trigger/value", g.controllerTriggerAction},
+        {"/user/hand/left/input/squeeze/value", g.controllerGripAction},
+        {"/user/hand/right/input/squeeze/value", g.controllerGripAction},
+        {"/user/hand/left/input/thumbstick", g.controllerThumbstickAction},
+        {"/user/hand/right/input/thumbstick", g.controllerThumbstickAction},
+        {"/user/hand/left/input/y/click", g.controllerBackAction},
+        {"/user/hand/right/input/b/click", g.controllerBackAction},
+        {"/user/hand/left/output/haptic", g.controllerHapticAction},
+        {"/user/hand/right/output/haptic", g.controllerHapticAction},
+    };
+    XrActionSuggestedBinding bindings[sizeof(components) / sizeof(components[0])] = {};
+    for (size_t i = 0; i < sizeof(components) / sizeof(components[0]); ++i) {
+        if (XR_FAILED(stringToPath(g.instance, components[i].path, &bindings[i].binding))) {
+            LOGE("cannot create Touch binding path %s", components[i].path);
+            return false;
+        }
+        bindings[i].action = components[i].action;
+    }
+    XrInteractionProfileSuggestedBinding suggested{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+    suggested.interactionProfile = profile;
+    suggested.countSuggestedBindings = sizeof(bindings) / sizeof(bindings[0]);
+    suggested.suggestedBindings = bindings;
+    XrResult result = XR(xrSuggestInteractionProfileBindings)(g.instance, &suggested);
+    g.controllerProfileSuggested = XR_SUCCEEDED(result);
+    if (!g.controllerProfileSuggested)
+        LOGI("Touch profile bindings not active yet: xrSuggestInteractionProfileBindings=%d; gaze fallback stays enabled",
+             result);
+    else
+        LOGI("Oculus Touch bindings suggested for both hands");
+    g.controllerActionsReady = true;
+    return true;
+}
+
 bool createEgl() {
     g.display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     eglInitialize(g.display, nullptr, nullptr);
@@ -374,6 +515,7 @@ bool createShellRenderer(JNIEnv* env) {
         "uniform vec4 uSrcRect;\n"      // full-frame UV rect of this widget (x, y, w, h)
         "uniform vec2 uWidgetSize;\n"   // widget texture size in px
         "uniform float uCornerRadius;\n"
+        "uniform float uDockTop;\n"      // actual top of the density-scaled Anytime layer in the shell frame
         "uniform vec2 uCursor;\n"       // full-frame UV of the gaze dot
         "uniform float uCursorOn;\n"
         "uniform float uPressed;\n"
@@ -401,14 +543,15 @@ bool createShellRenderer(JNIEnv* env) {
         "        float grip = roundedBox(px, vec2(960.0, 71.0), vec2(37.0, 4.5), 4.5);\n"
         "        color.rgb = mix(color.rgb, vec3(0.80, 0.82, 0.86), 0.9 * grip);\n"
         "    }\n"
-        "    // Detached dock: black strip above the v71 dock bar and a floating rounded grab handle (y 883..927).\n"
-        "    if (boxMask(px, vec4(0.0, 883.0, 1920.0, 927.0)) > 0.5) {\n"
+        "    // Detached dock: black strip above the v71 dock bar and a floating rounded grab handle.\n"
+        "    float dockTitleTop = uDockTop - 44.0;\n"
+        "    if (boxMask(px, vec4(0.0, dockTitleTop, 1920.0, uDockTop)) > 0.5) {\n"
         "        color.rgb = vec3(0.0);\n"
         "        vec3 handle = vec3(0.17, 0.18, 0.21);\n"
         "        if (uDrag > 1.5) handle = vec3(0.12, 0.28, 0.50);\n"
-        "        float pill = roundedBox(px, vec2(960.0, 905.0), vec2(72.0, 13.0), 13.0);\n"
+        "        float pill = roundedBox(px, vec2(960.0, (dockTitleTop + uDockTop) * 0.5), vec2(72.0, 13.0), 13.0);\n"
         "        color.rgb = mix(color.rgb, handle, pill);\n"
-        "        float grip = roundedBox(px, vec2(960.0, 905.0), vec2(28.0, 2.5), 2.5);\n"
+        "        float grip = roundedBox(px, vec2(960.0, (dockTitleTop + uDockTop) * 0.5), vec2(28.0, 2.5), 2.5);\n"
         "        color.rgb = mix(color.rgb, vec3(0.72, 0.74, 0.78), 0.85 * grip);\n"
         "    }\n"
         "    if (uCursorOn > 0.5) {\n"
@@ -419,8 +562,10 @@ bool createShellRenderer(JNIEnv* env) {
         "        color.rgb = mix(color.rgb, mix(vec3(1.0), vec3(0.25, 0.62, 1.0), uPressed), core);\n"
         "    }\n"
         "    // Dock bar top corners: mask the environment pixels behind the v71 bar's own rounded corners.\n"
-        "    if (px.y > 927.0) {\n"
-        "        float barMask = roundedBox(px, vec2(960.0, 1077.0), vec2(960.0, 150.0), 24.0);\n"
+        "    if (px.y > uDockTop) {\n"
+        "        float dockHeight = 1080.0 - uDockTop;\n"
+        "        float barMask = roundedBox(px, vec2(960.0, uDockTop + dockHeight * 0.5),\n"
+        "                                  vec2(960.0, dockHeight * 0.5), 24.0);\n"
         "        color.rgb *= barMask;\n"
         "        color.a *= barMask;\n"
         "    }\n"
@@ -457,6 +602,7 @@ bool createShellRenderer(JNIEnv* env) {
     g.shellSrcRectUniform = glGetUniformLocation(g.shellProgram, "uSrcRect");
     g.shellWidgetSizeUniform = glGetUniformLocation(g.shellProgram, "uWidgetSize");
     g.shellCornerUniform = glGetUniformLocation(g.shellProgram, "uCornerRadius");
+    g.shellDockTopUniform = glGetUniformLocation(g.shellProgram, "uDockTop");
 
     // App window shader: FlatXr title bar (grip + close button) + app content sampled from its own texture.
     static const char* kAppFragment =
@@ -543,7 +689,12 @@ bool createShellRenderer(JNIEnv* env) {
     g.onShellPointer = env->GetMethodID(activityClass, "onShellPointer", "(IIIJJ)V");
     g.onCloseAppWindow = env->GetMethodID(activityClass, "onCloseAppWindow", "(I)V");
     g.onAppPointer = env->GetMethodID(activityClass, "onAppPointer", "(IIIIJJ)V");
-    if (!g.onShellPointer || !g.onCloseAppWindow || !g.onAppPointer) {
+    g.onShellScroll = env->GetMethodID(activityClass, "onShellScroll", "(IFF)V");
+    g.onShellBack = env->GetMethodID(activityClass, "onShellBack", "(I)V");
+    g.onAppScroll = env->GetMethodID(activityClass, "onAppScroll", "(IFF)V");
+    g.onAppBack = env->GetMethodID(activityClass, "onAppBack", "(I)V");
+    if (!g.onShellPointer || !g.onCloseAppWindow || !g.onAppPointer || !g.onShellScroll ||
+        !g.onShellBack || !g.onAppScroll || !g.onAppBack) {
         LOGE("FlatXrActivity callbacks missing");
         return false;
     }
@@ -1034,6 +1185,28 @@ bool createSession(JNIEnv* env) {
     sessionInfo.systemId = system;
     if (!check(XR(xrCreateSession)(g.instance, &sessionInfo, &g.session), "xrCreateSession")) return false;
 
+    if (g.controllerActionsReady) {
+        XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
+        attach.countActionSets = 1;
+        attach.actionSets = &g.controllerActionSet;
+        XrResult attached = XR(xrAttachSessionActionSets)(g.session, &attach);
+        if (XR_FAILED(attached)) {
+            LOGI("controller action set attach failed (%d); gaze fallback stays enabled", attached);
+            g.controllerActionsReady = false;
+        } else {
+            auto createActionSpace = XR(xrCreateActionSpace);
+            for (int i = 0; i < 2 && createActionSpace; ++i) {
+                XrActionSpaceCreateInfo actionSpace{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+                actionSpace.action = g.controllerAimAction;
+                actionSpace.subactionPath = g.controllers[i].userPath;
+                actionSpace.poseInActionSpace.orientation.w = 1.0f;
+                XrResult created = createActionSpace(g.session, &actionSpace, &g.controllers[i].aimSpace);
+                if (XR_FAILED(created)) LOGI("hand %d aim action space unavailable: %d", i, created);
+            }
+            LOGI("Touch controller action set attached; waiting for tracked aim poses");
+        }
+    }
+
     // VIEW: the layer is locked to the head (default, legacy test card). world: LOCAL space, whose origin is the
     // head pose at session start with -Z forward and +Y up, so the layers stay put in the room and head tracking
     // (orientation and position) shows as real parallax / room-relative movement.
@@ -1070,7 +1243,8 @@ bool createSession(JNIEnv* env) {
     if (g.shell) {
         // One swapchain per widget, each sampled by a full-image quad: the runtime ignores imageRect.offset.
         if (!createGlSwapchain(0, kPanelFrameW, kPanelFrameH)) return false;
-        if (!createGlSwapchain(1, kDockFrameW, kDockFrameH)) return false;
+        if (!createGlSwapchain(1, kDockFrameW, kDockSwapchainH)) return false;
+        if (!createGlSwapchain(kWidgetCount, 64, 8)) return false;
         if (!createShellRenderer(env)) return false;
         if (g.environmentRequested) initializeEnvironmentRenderer(system);
         return true;
@@ -1149,6 +1323,128 @@ void requestCloseApp(int index) {
     }
 }
 
+void sendScroll(int widget, float x, float y) {
+    if (!g.shellEnv || !g.activity) return;
+    if (widget >= 2) {
+        if (!g.onAppScroll) return;
+        g.shellEnv->CallVoidMethod(g.activity, g.onAppScroll, widget - 2, x, y);
+    } else {
+        if (!g.onShellScroll) return;
+        g.shellEnv->CallVoidMethod(g.activity, g.onShellScroll, widget, x, y);
+    }
+    if (g.shellEnv->ExceptionCheck()) {
+        g.shellEnv->ExceptionDescribe();
+        g.shellEnv->ExceptionClear();
+    }
+}
+
+void sendBack(int widget) {
+    if (!g.shellEnv || !g.activity) return;
+    if (widget >= 2) {
+        if (!g.onAppBack) return;
+        g.shellEnv->CallVoidMethod(g.activity, g.onAppBack, widget - 2);
+    } else {
+        if (!g.onShellBack) return;
+        g.shellEnv->CallVoidMethod(g.activity, g.onShellBack, widget);
+    }
+    if (g.shellEnv->ExceptionCheck()) {
+        g.shellEnv->ExceptionDescribe();
+        g.shellEnv->ExceptionClear();
+    }
+}
+
+void controllerHaptic(int hand) {
+    if (!g.session || !g.controllerHapticAction || hand < 0 || hand > 1) return;
+    auto apply = XR(xrApplyHapticFeedback);
+    if (!apply) return;
+    XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};
+    info.action = g.controllerHapticAction;
+    info.subactionPath = g.controllers[hand].userPath;
+    XrHapticVibration vibration{XR_TYPE_HAPTIC_VIBRATION};
+    vibration.duration = 30 * 1000 * 1000;
+    vibration.frequency = XR_FREQUENCY_UNSPECIFIED;
+    vibration.amplitude = 0.28f;
+    XrResult result = apply(g.session, &info, reinterpret_cast<const XrHapticBaseHeader*>(&vibration));
+    if (XR_FAILED(result)) LOGI("hand %d click haptic unavailable: %d", hand, result);
+}
+
+void clearControllerInput() {
+    for (Controller& controller : g.controllers) {
+        controller.poseActive = false;
+        controller.poseValid = false;
+        controller.triggerValue = 0.0f;
+        controller.triggerPressed = false;
+        controller.gripPressed = false;
+        controller.thumbstick = {0.0f, 0.0f};
+        controller.backPressed = false;
+    }
+}
+
+bool syncControllerInput(XrTime displayTime) {
+    if (!g.controllerActionsReady || !g.session) return false;
+    XrActiveActionSet active{g.controllerActionSet, XR_NULL_PATH};
+    XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
+    sync.countActiveActionSets = 1;
+    sync.activeActionSets = &active;
+    XrResult result = XR(xrSyncActions)(g.session, &sync);
+    if (XR_FAILED(result)) {
+        clearControllerInput();
+        return false;
+    }
+    for (int i = 0; i < 2; ++i) {
+        Controller& controller = g.controllers[i];
+        XrActionStateGetInfo get{XR_TYPE_ACTION_STATE_GET_INFO};
+        get.subactionPath = controller.userPath;
+        XrActionStatePose pose{XR_TYPE_ACTION_STATE_POSE};
+        get.action = g.controllerAimAction;
+        if (XR_SUCCEEDED(XR(xrGetActionStatePose)(g.session, &get, &pose))) {
+            controller.poseActive = pose.isActive == XR_TRUE;
+            controller.poseValid = false;
+            if (controller.poseActive && controller.aimSpace) {
+                XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+                const XrSpaceLocationFlags valid = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT |
+                                                   XR_SPACE_LOCATION_POSITION_VALID_BIT;
+                if (XR_SUCCEEDED(XR(xrLocateSpace)(controller.aimSpace, g.view, displayTime, &location)) &&
+                    (location.locationFlags & valid) == valid) {
+                    controller.aimPose = location.pose;
+                    controller.poseValid = true;
+                }
+            }
+        } else {
+            controller.poseActive = controller.poseValid = false;
+        }
+
+        XrActionStateFloat trigger{XR_TYPE_ACTION_STATE_FLOAT};
+        get.action = g.controllerTriggerAction;
+        if (XR_SUCCEEDED(XR(xrGetActionStateFloat)(g.session, &get, &trigger)) && trigger.isActive) {
+            controller.triggerValue = trigger.currentState;
+            controller.triggerPressed = trigger.currentState >= 0.55f;
+        } else {
+            controller.triggerValue = 0.0f;
+            controller.triggerPressed = false;
+        }
+        XrActionStateFloat grip{XR_TYPE_ACTION_STATE_FLOAT};
+        get.action = g.controllerGripAction;
+        if (XR_SUCCEEDED(XR(xrGetActionStateFloat)(g.session, &get, &grip)) && grip.isActive)
+            controller.gripPressed = grip.currentState >= 0.55f;
+        else
+            controller.gripPressed = false;
+        XrActionStateVector2f stick{XR_TYPE_ACTION_STATE_VECTOR2F};
+        get.action = g.controllerThumbstickAction;
+        if (XR_SUCCEEDED(XR(xrGetActionStateVector2f)(g.session, &get, &stick)) && stick.isActive)
+            controller.thumbstick = stick.currentState;
+        else
+            controller.thumbstick = {0.0f, 0.0f};
+        XrActionStateBoolean back{XR_TYPE_ACTION_STATE_BOOLEAN};
+        get.action = g.controllerBackAction;
+        if (XR_SUCCEEDED(XR(xrGetActionStateBoolean)(g.session, &get, &back)) && back.isActive)
+            controller.backPressed = back.currentState == XR_TRUE;
+        else
+            controller.backPressed = false;
+    }
+    return true;
+}
+
 // Head forward ray in LOCAL from an OpenXR head pose.
 void headRay(const XrPosef& head, float* ox, float* oy, float* oz, float* dx, float* dy, float* dz) {
     const float x = head.orientation.x, y = head.orientation.y, z = head.orientation.z,
@@ -1195,6 +1491,15 @@ void updateShellCursor(bool headValid, const XrPosef& head) {
     g.cursorWidget = -1;
     g.cursorInTitle = false;
     g.cursorOnClose = false;
+    g.controllerRayLength = 0.0f;
+    if (headValid) {
+        float ox, oy, oz, dx, dy, dz;
+        headRay(head, &ox, &oy, &oz, &dx, &dy, &dz);
+        g.controllerRayStart = {ox, oy, oz};
+        g.controllerRayLength = 3.5f;
+        g.controllerRayEnd = {ox + dx * g.controllerRayLength, oy + dy * g.controllerRayLength,
+                              oz + dz * g.controllerRayLength};
+    }
     // Debug: debug.hzos.xr.cursor=u,v pins the gaze dot on a shell widget at a full-frame UV (0..1).
     char forced[PROP_VALUE_MAX] = "";
     if (__system_property_get("debug.hzos.xr.cursor", forced) > 0) {
@@ -1238,6 +1543,7 @@ void updateShellCursor(bool headValid, const XrPosef& head) {
     headRay(head, &ox, &oy, &oz, &dx, &dy, &dz);
     int best = -1;
     float bestT = 1e9f, bestU = 0.0f, bestV = 0.0f;
+    float bestHitX = 0.0f, bestHitY = 0.0f, bestHitZ = 0.0f;
     for (int i = 0; i < kWidgetCount; ++i) {
         const Widget& wdg = g.widgets[i];
         if (!wdg.active) continue;
@@ -1258,10 +1564,13 @@ void updateShellCursor(bool headValid, const XrPosef& head) {
         if (lx < -halfW || lx > halfW || ly < -halfH || ly > halfH) continue;
         best = i;
         bestT = t;
+        bestHitX = hx; bestHitY = hy; bestHitZ = hz;
         bestU = 0.5f + lx / (2.0f * halfW);
         bestV = 0.5f - ly / (2.0f * halfH);
     }
     if (best < 0) return;
+    g.controllerRayLength = bestT;
+    g.controllerRayEnd = {bestHitX, bestHitY, bestHitZ};
     g.cursorOnWidget = true;
     g.cursorWidget = best;
     g.cursorLU = bestU;
@@ -1296,6 +1605,81 @@ void updateShellCursor(bool headValid, const XrPosef& head) {
     }
 }
 
+void setupControllerRayOverlay(const XrPosef& head) {
+    g.controllerRayProjectionValid = false;
+    float rightX, rightY, rightZ, upX, upY, upZ, forwardX, forwardY, forwardZ;
+    rotateVec(head.orientation, 1.0f, 0.0f, 0.0f, &rightX, &rightY, &rightZ);
+    rotateVec(head.orientation, 0.0f, 1.0f, 0.0f, &upX, &upY, &upZ);
+    rotateVec(head.orientation, 0.0f, 0.0f, -1.0f, &forwardX, &forwardY, &forwardZ);
+    auto project = [&](const XrVector3f& point, XrVector2f* screen) {
+        const float x = point.x - head.position.x;
+        const float y = point.y - head.position.y;
+        const float z = point.z - head.position.z;
+        const float depth = x * forwardX + y * forwardY + z * forwardZ;
+        if (depth < 0.08f) return false;
+        const float scale = 0.55f / depth;
+        screen->x = (x * rightX + y * rightY + z * rightZ) * scale;
+        screen->y = (x * upX + y * upY + z * upZ) * scale;
+        return true;
+    };
+    XrVector2f start{}, end{};
+    if (!project(g.controllerRayStart, &start) || !project(g.controllerRayEnd, &end)) return;
+    float dx = end.x - start.x;
+    float dy = end.y - start.y;
+    float length = sqrtf(dx * dx + dy * dy);
+    if (length < 0.018f) {
+        dx = 0.018f;
+        dy = 0.0f;
+        length = 0.018f;
+        start.x = (start.x + end.x - dx) * 0.5f;
+        start.y = (start.y + end.y) * 0.5f;
+        end = {start.x + dx, start.y + dy};
+    }
+    const float angle = atan2f(dy, dx);
+    const XrQuaternionf roll{0.0f, 0.0f, sinf(angle * 0.5f), cosf(angle * 0.5f)};
+    const float centerX = (start.x + end.x) * 0.5f;
+    const float centerY = (start.y + end.y) * 0.5f;
+    constexpr float kRayOverlayDepth = 0.55f;
+    g.controllerRayViewPose.orientation = qmul(head.orientation, roll);
+    g.controllerRayViewPose.position = {head.position.x + rightX * centerX + upX * centerY + forwardX * kRayOverlayDepth,
+                                        head.position.y + rightY * centerX + upY * centerY + forwardY * kRayOverlayDepth,
+                                        head.position.z + rightZ * centerX + upZ * centerY + forwardZ * kRayOverlayDepth};
+    g.controllerRayViewStart = start;
+    g.controllerRayViewEnd = end;
+    g.controllerRayProjectionValid = true;
+}
+
+bool drawControllerRay() {
+    const int slot = kWidgetCount;
+    if (!g.swapchain[slot] || !g.imageCount[slot]) return false;
+    uint32_t image = 0;
+    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
+    auto acquire = XR(xrAcquireSwapchainImage);
+    auto waitImage = XR(xrWaitSwapchainImage);
+    auto release = XR(xrReleaseSwapchainImage);
+    if (!acquire || !waitImage || !release || XR_FAILED(acquire(g.swapchain[slot], nullptr, &image))) return false;
+    if (XR_FAILED(waitImage(g.swapchain[slot], &wait))) {
+        release(g.swapchain[slot], nullptr);
+        return false;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, g.framebuffer[slot]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g.images[slot][image].image, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        release(g.swapchain[slot], nullptr);
+        return false;
+    }
+    glViewport(0, 0, 64, 8);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glClearColor(0.19f, 0.68f, 1.0f, 0.92f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glFlush();
+    release(g.swapchain[slot], nullptr);
+    return true;
+}
+
 // Grab a widget by its title strip: the grabbed local point follows the gaze ray in the widget's plane.
 void beginDrag(int widget) {
     g.dragWidget = widget;
@@ -1304,6 +1688,71 @@ void beginDrag(int widget) {
     g.dragStartCenter = g.widgets[widget].pose.position;
     LOGI("grab %s (offset %.2f, %.2f m from centre)",
          widget == 0 ? "v71 shell" : (widget == 1 ? "dock" : "app window"), g.dragGrabX, g.dragGrabY);
+}
+
+XrQuaternionf inverseQuaternion(const XrQuaternionf& q) {
+    return {-q.x, -q.y, -q.z, q.w};
+}
+
+XrVector3f rotateVector(const XrQuaternionf& q, const XrVector3f& value) {
+    float x, y, z;
+    rotateVec(q, value.x, value.y, value.z, &x, &y, &z);
+    return {x, y, z};
+}
+
+void releasePointer() {
+    if (!g.pointerDown) return;
+    if (g.pointerWidget >= 2)
+        sendAppPointer(g.pointerWidget - 2, kPointerUp, g.pointerX, g.pointerY);
+    else
+        sendShellPointer(kPointerUp, g.pointerX, g.pointerY);
+    g.pointerDown = false;
+}
+
+void beginControllerDrag(int widget, const XrPosef& aim, int hand) {
+    if (widget < 0 || widget >= kWidgetCount) return;
+    releasePointer();
+    const XrQuaternionf inverseAim = inverseQuaternion(aim.orientation);
+    const XrVector3f delta{g.widgets[widget].pose.position.x - aim.position.x,
+                           g.widgets[widget].pose.position.y - aim.position.y,
+                           g.widgets[widget].pose.position.z - aim.position.z};
+    g.controllerGrabOffset = rotateVector(inverseAim, delta);
+    g.controllerGrabOrientation = qmul(inverseAim, g.widgets[widget].pose.orientation);
+    g.controllerDragWidget = widget;
+    g.dragWidget = widget;
+    LOGI("controller hand %d grabbed widget %d at %.2f m", hand, widget,
+         sqrtf(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z));
+}
+
+void updateControllerDrag(const XrPosef& aim) {
+    if (g.controllerDragWidget < 0 || g.controllerDragWidget >= kWidgetCount) return;
+    Widget& widget = g.widgets[g.controllerDragWidget];
+    const XrVector3f offset = rotateVector(aim.orientation, g.controllerGrabOffset);
+    widget.pose.position = {aim.position.x + offset.x, aim.position.y + offset.y, aim.position.z + offset.z};
+    widget.pose.orientation = qmul(aim.orientation, g.controllerGrabOrientation);
+}
+
+void endControllerDrag() {
+    if (g.controllerDragWidget >= 0) LOGI("controller dropped widget %d", g.controllerDragWidget);
+    g.controllerDragWidget = -1;
+    if (g.dragWidget >= 0) g.dragWidget = -1;
+}
+
+int selectControllerHand() {
+    int interactive = -1;
+    for (int i = 0; i < 2; ++i) {
+        const Controller& controller = g.controllers[i];
+        if (!controller.poseValid) continue;
+        const bool stickMoved = fabsf(controller.thumbstick.x) > 0.15f ||
+                                fabsf(controller.thumbstick.y) > 0.15f;
+        if (controller.triggerPressed || controller.gripPressed || controller.backPressed || stickMoved)
+            interactive = i; // right hand wins only when both hands are actively used this frame
+    }
+    if (interactive >= 0) return interactive;
+    if (g.controllerHand >= 0 && g.controllers[g.controllerHand].poseValid) return g.controllerHand;
+    if (g.controllers[1].poseValid) return 1;
+    if (g.controllers[0].poseValid) return 0;
+    return -1;
 }
 
 void updateDrag(bool headValid, const XrPosef& head) {
@@ -1341,11 +1790,7 @@ void updateDrag(bool headValid, const XrPosef& head) {
 // pressed and released quickly, two taps in quick succession are a double click). On a widget's title
 // strip, holding Volume Down grabs that widget and moves it in XR with the gaze instead of sending a touch.
 // On an app window's title bar, a press on the X close button closes the app window.
-void processShellPointer() {
-    const bool wantDown = g.keyDownPending;
-    const bool wantUp = g.keyUpPending;
-    if (wantDown) g.keyDownPending = false;
-    if (wantUp) g.keyUpPending = false;
+void processShellPointer(bool wantDown, bool wantUp, bool titleGrabAllowed) {
     if (g.dragWidget >= 0) {
         if (wantUp) {
             LOGI("drop %s", g.dragWidget == 0 ? "v71 shell" : (g.dragWidget == 1 ? "dock" : "app window"));
@@ -1360,8 +1805,10 @@ void processShellPointer() {
                     requestCloseApp(g.cursorWidget - 2);
                     return;
                 }
-                beginDrag(g.cursorWidget);
-                if (wantUp) g.dragWidget = -1;
+                if (titleGrabAllowed) {
+                    beginDrag(g.cursorWidget);
+                    if (wantUp) g.dragWidget = -1;
+                }
                 return;
             }
             g.pointerDown = true;
@@ -1451,7 +1898,7 @@ bool drawShell(long frame) {
         }
         glBindFramebuffer(GL_FRAMEBUFFER, g.framebuffer[w]);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g.images[w][image].image, 0);
-        glViewport(0, 0, rw, rh);
+        glViewport(0, 0, rw, w == 1 ? kDockSwapchainH : rh);
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_BLEND);
         glDisable(GL_DEPTH_TEST);
@@ -1463,6 +1910,7 @@ bool drawShell(long frame) {
                     (float)rw / (float)kWidth, (float)rh / (float)kHeight);
         glUniform2f(g.shellWidgetSizeUniform, (float)rw, (float)rh);
         glUniform1f(g.shellCornerUniform, w == 0 ? kPanelCornerPx : kDockCornerPx);
+        glUniform1f(g.shellDockTopUniform, (float)shellDockTop());
         glUniform2f(g.shellCursorUniform, g.cursorU, g.cursorV);
         glUniform1f(g.shellCursorOnUniform, (g.cursorOnWidget && g.cursorWidget == w) ? 1.0f : 0.0f);
         glUniform1f(g.shellCursorPressedUniform, (g.pointerDown || g.dragWidget >= 0) ? 1.0f : 0.0f);
@@ -1576,6 +2024,7 @@ bool renderFrame(long frame, JNIEnv* env) {
 
     XrFrameState state{XR_TYPE_FRAME_STATE};
     XrResult result = waitFrame(g.session, nullptr, &state);
+    if (XR_SUCCEEDED(result) && g.shell) syncControllerInput(state.predictedDisplayTime);
     if (XR_SUCCEEDED(result)) result = beginFrame(g.session, nullptr);
     if (XR_FAILED(result)) return check(result, "xrWaitFrame/xrBeginFrame");
     if (g.shell) {
@@ -1615,7 +2064,7 @@ bool renderFrame(long frame, JNIEnv* env) {
                 // Detached dock: below eye level, closer, pitched up toward the eyes.
                 g.widgets[1].pose.orientation = qmul(yawQ, pitchQ);
                 g.widgets[1].widthM = kDockWidthM;
-                g.widgets[1].heightM = kDockHeightM;
+                g.widgets[1].heightM = shellDockWidgetHeightM();
                 g.widgets[1].pose.position = {headPos.x + fx * kDockDistanceM, headPos.y - kDockBelowEyesM,
                                               headPos.z + fz * kDockDistanceM};
                 g.environmentPose.orientation = yawQ;
@@ -1628,16 +2077,71 @@ bool renderFrame(long frame, JNIEnv* env) {
                 LOGI("environment panorama anchored in LOCAL at initial head yaw %.1f deg", yaw * 57.29578f);
             }
         }
-        if (g.dragWidget >= 0) updateDrag(headValid, head.pose);
-        updateShellCursor(headValid, head.pose);
-        processShellPointer();
+        g.widgets[1].heightM = shellDockWidgetHeightM();
+        const int selectedHand = g.controllerActionsReady ? selectControllerHand() : -1;
+        const bool controllerActive = selectedHand >= 0;
+        const bool handChanged = controllerActive && g.controllerHadPose && selectedHand != g.controllerHand;
+        if (controllerActive != g.controllerHadPose || handChanged) {
+            releasePointer();
+            if (g.controllerDragWidget >= 0) endControllerDrag();
+            if (g.dragWidget >= 0) g.dragWidget = -1;
+            g.controllerTriggerWasDown = false;
+            g.controllerBackWasDown = false;
+            g.keyDownPending = false;
+            g.keyUpPending = false;
+        }
+        g.controllerHadPose = controllerActive;
+        g.controllerHand = selectedHand;
+        g.controllerRayProjectionValid = false;
+        if (controllerActive) {
+            const Controller& controller = g.controllers[selectedHand];
+            updateShellCursor(true, controller.aimPose);
+            if (controller.gripPressed) {
+                if (g.controllerDragWidget < 0 && g.cursorOnWidget)
+                    beginControllerDrag(g.cursorWidget, controller.aimPose, selectedHand);
+                if (g.controllerDragWidget >= 0) updateControllerDrag(controller.aimPose);
+            } else if (g.controllerDragWidget >= 0) {
+                endControllerDrag();
+            }
+            const bool wantDown = controller.triggerPressed && !g.controllerTriggerWasDown;
+            const bool wantUp = !controller.triggerPressed && g.controllerTriggerWasDown;
+            if (wantDown && g.cursorOnWidget && !controller.gripPressed) controllerHaptic(selectedHand);
+            if (g.controllerDragWidget < 0)
+                processShellPointer(wantDown, wantUp, false);
+            g.controllerTriggerWasDown = controller.triggerPressed;
+            if (controller.backPressed && !g.controllerBackWasDown) {
+                const int target = g.cursorOnWidget ? g.cursorWidget : 0;
+                sendBack(target);
+            }
+            g.controllerBackWasDown = controller.backPressed;
+            if (headValid) setupControllerRayOverlay(head.pose);
+            const long now = nowMs();
+            if (g.cursorOnWidget && !controller.gripPressed &&
+                (fabsf(controller.thumbstick.x) > 0.15f || fabsf(controller.thumbstick.y) > 0.15f) &&
+                now - g.lastControllerScrollMs >= 50L) {
+                sendScroll(g.cursorWidget, controller.thumbstick.x * 4.0f, controller.thumbstick.y * 4.0f);
+                g.lastControllerScrollMs = now;
+            }
+        } else {
+            updateShellCursor(headValid, head.pose);
+            if (g.dragWidget >= 0) updateDrag(headValid, head.pose);
+            const bool wantDown = g.keyDownPending;
+            const bool wantUp = g.keyUpPending;
+            g.keyDownPending = false;
+            g.keyUpPending = false;
+            processShellPointer(wantDown, wantUp, true);
+            g.controllerTriggerWasDown = false;
+            g.controllerBackWasDown = false;
+        }
     }
     XrCompositionLayerProjectionView environmentProjectionViews[kEnvironmentEyeCount] = {};
     XrCompositionLayerProjection environmentProjection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     bool haveEnvironmentProjection = false;
+    bool controllerRayDrawn = false;
     if (state.shouldRender) {
         if (g.shell) {
             if (!drawShell(frame)) return false;
+            if (g.controllerHadPose && g.controllerRayProjectionValid) controllerRayDrawn = drawControllerRay();
             if (g.environmentReady && !g.environmentUsesEquirect) {
                 haveEnvironmentProjection = drawEnvironmentProjection(state.predictedDisplayTime,
                                                                         environmentProjectionViews);
@@ -1672,6 +2176,7 @@ bool renderFrame(long frame, JNIEnv* env) {
             if (i < 2) {
                 int rx, ry, ty;
                 widgetGeometry(i, &rx, &ry, &rw, &rh, &ty);
+                if (i == 1) rh = kDockSwapchainH;
             } else {
                 rw = kAppFrameW;
                 rh = kAppFrameH;
@@ -1712,7 +2217,22 @@ bool renderFrame(long frame, JNIEnv* env) {
         quads[0].pose.position.z = -2;
         quads[0].size = {2.4f, 1.35f};
     }
-    const XrCompositionLayerBaseHeader* layers[kWidgetCount + 1] = {};
+    XrCompositionLayerQuad rayQuad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    const bool haveControllerRay = controllerRayDrawn && g.shell && g.controllerHadPose &&
+                                   g.controllerRayProjectionValid;
+    if (haveControllerRay) {
+        rayQuad.space = g.view;
+        rayQuad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        rayQuad.subImage.swapchain = g.swapchain[kWidgetCount];
+        rayQuad.subImage.imageRect.offset = {0, 0};
+        rayQuad.subImage.imageRect.extent = {64, 8};
+        rayQuad.pose = g.controllerRayViewPose;
+        const float dx = g.controllerRayViewEnd.x - g.controllerRayViewStart.x;
+        const float dy = g.controllerRayViewEnd.y - g.controllerRayViewStart.y;
+        rayQuad.size = {sqrtf(dx * dx + dy * dy), 0.005f};
+        rayQuad.layerFlags |= XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    }
+    const XrCompositionLayerBaseHeader* layers[kWidgetCount + 2] = {};
     uint32_t layerCount = 0;
     XrCompositionLayerEquirectKHR environmentEquirect{XR_TYPE_COMPOSITION_LAYER_EQUIRECT_KHR};
     if (state.shouldRender && g.environmentReady && g.environmentUsesEquirect) {
@@ -1733,6 +2253,8 @@ bool renderFrame(long frame, JNIEnv* env) {
         quads[i].layerFlags |= XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&quads[i]);
     }
+    if (haveControllerRay)
+        layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&rayQuad);
     XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
     end.displayTime = state.predictedDisplayTime;
     end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -1767,18 +2289,30 @@ void* run(void*) {
     JNIEnv* env = nullptr;
     g.vm->AttachCurrentThread(&env, nullptr);
     g.shellEnv = env;
-    if (loadRuntime() && createInstance() && createSession(env)) {
-        LOGI("waiting for the session to become ready");
-        long frame = 0;
-        while (!g.stop) {
-            pollEvents();
-            if (!g.begun)
-                usleep(20000);
-            else if (!renderFrame(frame++, env))
-                break;
+    if (loadRuntime() && createInstance()) {
+        if (g.shell && !createControllerActions())
+            LOGI("Touch action setup unavailable; gaze and Volume Down remain active");
+        if (createSession(env)) {
+            LOGI("waiting for the session to become ready");
+            long frame = 0;
+            while (!g.stop) {
+                pollEvents();
+                if (!g.begun)
+                    usleep(20000);
+                else if (!renderFrame(frame++, env))
+                    break;
+            }
         }
     }
+    auto destroySpace = g.instance ? XR(xrDestroySpace) : nullptr;
+    for (Controller& controller : g.controllers) {
+        if (controller.aimSpace && destroySpace) destroySpace(controller.aimSpace);
+        controller.aimSpace = XR_NULL_HANDLE;
+    }
+    if (g.headSpace && destroySpace) destroySpace(g.headSpace);
+    if (g.view && destroySpace) destroySpace(g.view);
     if (g.session) XR(xrDestroySession)(g.session);
+    if (g.controllerActionSet) XR(xrDestroyActionSet)(g.controllerActionSet);
     if (g.instance) XR(xrDestroyInstance)(g.instance);
     LOGI("render thread finished");
     g.vm->DetachCurrentThread();
@@ -1793,6 +2327,13 @@ extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeShel
 
 extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeShellKeyUp(JNIEnv*, jobject) {
     if (g.shell) g.keyUpPending = true;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeSetDockLayerSize(
+    JNIEnv*, jobject, jint width, jint height) {
+    g.shellDockLayerWidth = width > 0 && height > 0 ? width : 0;
+    g.shellDockLayerHeight = width > 0 && height > 0 ? height : 0;
+    LOGI("Anytime layerResize=%dx%d -> dock top=%d", width, height, shellDockTop());
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeAddAppWindow(
@@ -1870,6 +2411,18 @@ extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeStar
     g.desktop = desktop;
     g.shell = shell;
     g.environmentRequested = shell && environmentPropertyEnabled();
+    g.shellDockLayerWidth = 0;
+    g.shellDockLayerHeight = 0;
+    g.controllerActionsReady = false;
+    g.controllerProfileSuggested = false;
+    g.controllerHand = -1;
+    g.controllerHadPose = false;
+    g.controllerTriggerWasDown = false;
+    g.controllerBackWasDown = false;
+    g.controllerDragWidget = -1;
+    g.lastControllerScrollMs = 0;
+    g.keyDownPending = false;
+    g.keyUpPending = false;
     g.environmentPose.position = {0.0f, 0.0f, 0.0f};
     g.environmentPose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
     g.world = world || shell; // shell mode is always a LOCAL-space (world-locked) panel

@@ -7,9 +7,11 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Process-local snapshot shared by the listener service and each Shell display. */
 final class NotificationStore {
@@ -64,6 +66,10 @@ final class NotificationStore {
     static List<NotificationEntry> snapshot() {
         List<NotificationEntry> copy;
         synchronized (LOCK) { copy = new ArrayList<>(ENTRIES.values()); }
+        // A summary only repeats its children; keep it when it is all the group has.
+        Set<String> groups = new HashSet<>();
+        for (NotificationEntry entry : copy) if (!entry.groupSummary) groups.add(entry.groupKey);
+        copy.removeIf(entry -> entry.groupSummary && groups.contains(entry.groupKey));
         Collections.sort(copy, new Comparator<NotificationEntry>() {
             @Override public int compare(NotificationEntry left, NotificationEntry right) {
                 int byTime = Long.compare(right.postTime, left.postTime);

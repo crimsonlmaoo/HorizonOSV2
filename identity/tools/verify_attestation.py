@@ -132,6 +132,11 @@ def verify_attestation(
     if any(cert.der == root.der for cert in chain[:-1]):
         raise AttestationVerificationError("trusted root appears before the end of the certificate chain")
 
+    if (len(chain) > 1 and chain[-1].subject == root.subject
+            and chain[-1].public_key == root.public_key):
+        # The same trust anchor in another certificate: a root can be re-issued for its key with a later
+        # expiry, while devices keep returning the certificate they were provisioned with.
+        chain[-1] = root
     _verify_chain(chain, root)
     leaf = chain[0]
     attestation_ext = leaf.extensions.get(ATTESTATION_EXTENSION_OID)

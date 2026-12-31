@@ -34,13 +34,15 @@ final class NotificationEntry {
     final int importance;
     final int visibility;
     final boolean groupSummary;
+    final boolean clearable;
+    final boolean autoCancel;
     final boolean contentHidden;
     final boolean actionsHidden;
 
     private NotificationEntry(String key, String packageName, String appName, String channelId,
                               String channelName, String groupKey, String title, String text,
                               PendingIntent contentIntent, List<Action> actions, long postTime,
-                              int rank, int importance, int visibility, boolean groupSummary,
+                              int rank, int importance, int visibility, int flags,
                               boolean contentHidden, boolean actionsHidden) {
         this.key = key;
         this.packageName = packageName;
@@ -56,7 +58,9 @@ final class NotificationEntry {
         this.rank = rank;
         this.importance = importance;
         this.visibility = visibility;
-        this.groupSummary = groupSummary;
+        this.groupSummary = (flags & Notification.FLAG_GROUP_SUMMARY) != 0;
+        this.clearable = (flags & (Notification.FLAG_ONGOING_EVENT | Notification.FLAG_NO_CLEAR)) == 0;
+        this.autoCancel = (flags & Notification.FLAG_AUTO_CANCEL) != 0;
         this.contentHidden = contentHidden;
         this.actionsHidden = actionsHidden;
     }
@@ -84,6 +88,8 @@ final class NotificationEntry {
         if (sourceActions != null) {
             for (Notification.Action action : sourceActions) {
                 if (action == null || action.actionIntent == null) continue;
+                // The feed has no text entry, and a reply action sent without its text does nothing.
+                if (action.getRemoteInputs() != null) continue;
                 CharSequence label = action.title;
                 actions.add(new Action(actionsHidden || label == null ? "Action" : label.toString(),
                         action.actionIntent));
@@ -91,7 +97,7 @@ final class NotificationEntry {
         }
         return new NotificationEntry(key, packageName, appName, channelId, safeChannelName,
                 groupKey, safeTitle, safeText, notification.contentIntent, actions, postTime,
-                rank, importance, visibility, (notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0,
+                rank, importance, visibility, notification.flags,
                 contentHidden, actionsHidden);
     }
 

@@ -103,8 +103,7 @@ final class PanelView extends View {
             Bitmap frame = session.frame();
             if (frame == null) return;
             DockGeometry geometry = dockGeometry(frame);
-            session.movePointer(geometry.sourceX(event.getX(), frame.getWidth()),
-                    geometry.sourceY(event.getY(), frame.getHeight()), pressed);
+            session.movePointer(geometry.panelX(event.getX()), geometry.panelY(event.getY()), pressed);
             return;
         }
         float x = Math.max(0f, Math.min(1f, event.getX() / Math.max(1, getWidth())));

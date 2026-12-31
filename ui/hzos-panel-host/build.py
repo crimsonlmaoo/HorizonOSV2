@@ -13,10 +13,8 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
-import shutil
 import subprocess
 import sys
-import tempfile
 import zipfile
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -26,6 +24,7 @@ sys.path.insert(0, str(REPO / "ui" / "v71-port"))
 import dex_patch  # noqa: E402
 import patch_manifest_native_libs  # noqa: E402
 import patch_panel_host as host  # noqa: E402
+import patch_remote_client as remote_client  # noqa: E402
 import patch_vrshell_manifest  # noqa: E402
 from build_v71_panel_ui import (DEFAULT_KEYSTORE, KEY_ALIAS, KEYSTORE_PASSWORD, find_build_tools,  # noqa: E402
                                 find_sdk, run, sha256)
@@ -67,35 +66,8 @@ def patch_library(archive: zipfile.ZipFile) -> tuple[dict[str, bytes], list[str]
 
 def build_local_library_provider(tools: pathlib.Path) -> bytes:
     """Compile the small PackageManager-backed provider into an extra APK dex file."""
-    javac = shutil.which("javac")
-    if not javac:
-        raise host.PatchError("javac is required to compile the local Library provider")
-    platforms = sorted((find_sdk() / "platforms").glob("android-*/android.jar"))
-    if not platforms:
-        raise host.PatchError("Android SDK platform android.jar not found")
-    android_jar = platforms[-1]
-    source = HERE / "fallback-src" / "com" / "oculus" / "panelapp" / "library" / "hosted" / "LocalLibraryProvider.java"
-    if not source.is_file():
-        raise host.PatchError(f"missing local Library provider source: {source}")
-    with tempfile.TemporaryDirectory(prefix="hzos-library-provider-") as temporary:
-        work = pathlib.Path(temporary)
-        classes = work / "classes"
-        dex_dir = work / "dex"
-        classes.mkdir()
-        dex_dir.mkdir()
-        run([javac, "-encoding", "UTF-8", "-source", "8", "-target", "8", "-bootclasspath",
-             str(android_jar), "-d", str(classes), str(source)])
-        d8 = tools / ("d8.bat" if (tools / "d8.bat").exists() else "d8")
-        compiled_classes = sorted(str(path) for path in classes.rglob("*.class"))
-        if not compiled_classes:
-            raise host.PatchError("javac did not produce local Library provider classes")
-        run([str(d8), "--min-api", "30", "--lib", str(android_jar), "--output", str(dex_dir),
-             *compiled_classes],
-            batch=True)
-        compiled = dex_dir / "classes.dex"
-        if not compiled.is_file():
-            raise host.PatchError("D8 did not produce the local Library provider dex")
-        return compiled.read_bytes()
+    return host.compile_dex(
+        HERE / "fallback-src" / "com" / "oculus" / "panelapp" / "library" / "hosted" / "LocalLibraryProvider.java", tools)
 
 
 def patch_settings(archive: zipfile.ZipFile, keep_vrdevice: bool,
@@ -104,6 +76,7 @@ def patch_settings(archive: zipfile.ZipFile, keep_vrdevice: bool,
     notes = [host.skip_settings_caller_check(dex), host.skip_location_reset(dex), host.assume_no_lock_pattern(dex)]
     if not keep_vrdevice:
         notes += host.stub_vrdevice_calls(dex)
+    notes.append(remote_client.redirect_client(dex))
     dex_patch.fix_dex_header(dex)
     overrides = {"classes2.dex": bytes(dex)}
     if not keep_link:
@@ -175,7 +148,14 @@ def build(name: str, keep_vrdevice: bool, keep_link: bool, keystore: pathlib.Pat
         else:
             overrides, notes = patch_settings(archive, keep_vrdevice, keep_link)
         overrides["AndroidManifest.xml"], manifest_notes = patch_manifest(name, archive.read("AndroidManifest.xml"))
-    additions = {"classes3.dex": build_local_library_provider(tools)} if name == "library" else {}
+    if name == "library":
+        additions = {"classes3.dex": build_local_library_provider(tools)}
+    else:
+        client = remote_client.compile_client(tools)
+        missing = remote_client.missing_members(overrides["classes2.dex"], client)
+        if missing:
+            raise host.PatchError(f"ControlsV71 lacks members Settings uses: {missing}")
+        additions = {"classes3.dex": client}
     OUTPUT.mkdir(parents=True, exist_ok=True)
     unsigned, aligned = OUTPUT / f"{name}-unsigned.apk", OUTPUT / f"{name}-aligned.apk"
     output = OUTPUT / target["output"]
@@ -190,6 +170,12 @@ def build(name: str, keep_vrdevice: bool, keep_link: bool, keystore: pathlib.Pat
     run([signer, "verify", str(output)], batch=True)
     unsigned.unlink()
     aligned.unlink()
+    if name == "settings":
+        try:
+            remote_client.check_isolation(output)
+        except host.PatchError:
+            output.unlink()  # Do not leave an APK behind that could reach CMS.
+            raise
     same = verify_output(source, output, set(overrides), set(additions), tools, target)
     record = {"package": target["package"], "v71_build": V71_BUILD, "version_name": target["version"],
               "source": target["source"], "source_sha256": digest,

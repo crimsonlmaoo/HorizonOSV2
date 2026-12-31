@@ -62,7 +62,7 @@ public final class BrowserOAuthPkceFlow implements AuthFlow {
 
     @Override
     public AuthorizationResult consumeRedirect(Uri callback) throws Exception {
-        if (callback == null || callback.getFragment() != null) return null;
+        if (callback == null || !isIgnorableFragment(callback.getFragment())) return null;
         Pending pending = loadPending();
         if (pending == null || !sameRedirectBase(callback, Uri.parse(pending.redirectUri))) {
             return null;
@@ -132,9 +132,20 @@ public final class BrowserOAuthPkceFlow implements AuthFlow {
                 || callback.getHost() == null || callback.getUserInfo() != null) {
             return false;
         }
-        Uri callbackBase = callback.buildUpon().clearQuery().fragment(null).build();
-        return registered.buildUpon().clearQuery().fragment(null).build()
-                .equals(callbackBase);
+        // Browsers lower-case the host and turn an empty path into "/".
+        return callback.getScheme().equalsIgnoreCase(registered.getScheme())
+                && callback.getEncodedAuthority().equalsIgnoreCase(registered.getEncodedAuthority())
+                && basePath(callback).equals(basePath(registered));
+    }
+
+    private static String basePath(Uri uri) {
+        String path = uri.getEncodedPath();
+        return path == null || path.isEmpty() ? "/" : path;
+    }
+
+    /** Facebook Login appends "#_=_" to its redirects. It carries no data and is never read. */
+    private static boolean isIgnorableFragment(String fragment) {
+        return fragment == null || fragment.isEmpty() || fragment.equals("_=_");
     }
 
     private static boolean constantTimeEquals(String expected, String actual) {

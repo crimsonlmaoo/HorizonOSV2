@@ -42,12 +42,14 @@ final class DockGeometry {
         return Math.max(0f, bottom - top + gap);
     }
 
-    float sourceX(float x, int frameWidth) {
-        return clamp((x - left) / Math.max(1f, right - left)) * sourceWidth / Math.max(1f, frameWidth);
+    /** Normalized pointer coordinate inside the resized v71 layer. */
+    float panelX(float x) {
+        return clamp((x - left) / Math.max(1f, right - left));
     }
 
-    float sourceY(float y, int frameHeight) {
-        return clamp((y - top) / Math.max(1f, bottom - top)) * sourceHeight / Math.max(1f, frameHeight);
+    /** Normalized pointer coordinate inside the resized v71 layer. */
+    float panelY(float y) {
+        return clamp((y - top) / Math.max(1f, bottom - top));
     }
 
     private static float clamp(float value) { return Math.max(0f, Math.min(1f, value)); }

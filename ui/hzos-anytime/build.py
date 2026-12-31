@@ -24,6 +24,8 @@ import dex_patch  # noqa: E402
 import patch_manifest_native_libs  # noqa: E402
 import patch_vrshell_manifest  # noqa: E402
 import patch_anytime_host as hostpatch  # noqa: E402
+sys.path.insert(0, str(REPO / "ui" / "hzos-panel-host"))
+import patch_remote_client as remote_client  # noqa: E402
 from build_v71_panel_ui import (DEFAULT_KEYSTORE, KEY_ALIAS, KEYSTORE_PASSWORD, find_build_tools,
                                 find_sdk, run, sha256)  # noqa: E402
 
@@ -86,14 +88,19 @@ def build_hosted_systemux(tools: pathlib.Path, keystore: pathlib.Path) -> dict:
             hostpatch.skip_meta_caller_check(dex),
             hostpatch.guard_optional_spatial_media_manager(dex),
             hostpatch.disable_privileged_media_session_listener(dex),
+            remote_client.redirect_client(dex),
         ]
         dex_patch.fix_dex_header(dex)
         manifest, manifest_notes = patch_apk_manifest(archive.read("AndroidManifest.xml"))
     overrides = {"classes2.dex": bytes(dex), "AndroidManifest.xml": manifest}
+    additions = {"classes3.dex": remote_client.compile_client(tools)}
+    missing = remote_client.missing_members(dex, additions["classes3.dex"])
+    if missing:
+        raise BuildError(f"ControlsV71 lacks members SystemUX uses: {missing}")
     unsigned = OUTPUT / "SystemUX-v71-hosted-unsigned.apk"
     aligned = OUTPUT / "SystemUX-v71-hosted-aligned.apk"
     output = OUTPUT / "SystemUX-v71-hosted.apk"
-    dex_patch.rewrite_apk(SOURCE, unsigned, overrides, force_deflate={"AndroidManifest.xml"})
+    dex_patch.rewrite_apk(SOURCE, unsigned, overrides, additions, force_deflate={"AndroidManifest.xml"})
     exe = ".exe" if (tools / "zipalign.exe").exists() else ""
     run([str(tools / f"zipalign{exe}"), "-p", "-f", "4", str(unsigned), str(aligned)])
     signer = str(tools / ("apksigner.bat" if os.name == "nt" else "apksigner"))
@@ -103,6 +110,7 @@ def build_hosted_systemux(tools: pathlib.Path, keystore: pathlib.Path) -> dict:
     run([signer, "verify", "--verbose", str(output)], batch=True)
     unsigned.unlink()
     aligned.unlink()
+    remote_client.check_isolation(output)
     unchanged = verify_hosted_systemux(output, set(overrides), tools)
     return {
         "package": PACKAGE_NAME,

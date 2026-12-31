@@ -137,21 +137,32 @@ Steps 1 and 2 are implemented in `ui/hzos-shell`:
 - `org.hzos.shell.HzosNotificationListenerService` is declared with the standard Android listener action,
   `BIND_NOTIFICATION_LISTENER_SERVICE`, and `exported=true`. Android binds it after the user enables HZOS Shell
   under **Settings → Notifications → Device & app notifications** (or from the feed's Android settings button).
-  The APK does not enable listener access itself.
+  The APK does not enable listener access itself, and nothing in the GSI image or `hzxr.sh` does. The grant is in
+  `/data`, so it survives Shell updates and restarts but not a new DSU `/data`. The adb equivalent of the switch is
+  `cmd notification allow_listener` (below). To ship it enabled, the image would need a framework overlay that
+  adds the listener package to `config_defaultListenerAccessPackages`; that is not implemented.
 - On connection, the listener loads `getActiveNotifications()`, then handles posted, removed/reason and ranking
   updates. The Shell model is keyed by Android notification key and retains app/package, channel, group/update,
   safe title/text, content intent and action PendingIntents, plus ranking data. Private content is hidden while the
-  device is locked or non-interactive; a supplied public version can remain visible. Secret content is always hidden.
+  device is securely locked or non-interactive; a supplied public version can remain visible. Secret content is always
+  hidden. An insecure swipe keyguard does not hide anything: it cannot be dismissed from inside XR.
 - The HZOS feed opens from its bell/count control over the dock or through
   `org.hzos.shell.action.OPEN_ROUTE` with `systemux://notifications`. It is drawn in the regular Shell view tree, so
   the same overlay works on the flat display and the XR Shell VirtualDisplay. Taps and action buttons send original
-  PendingIntents; dismiss calls `cancelNotification(key)` through the listener.
+  PendingIntents; dismiss calls `cancelNotification(key)` through the listener. Ongoing notifications have no
+  Dismiss button because Android ignores the request, and reply actions are left out because the feed has no text entry.
+- In XR, a notification that opens an activity opens its **app** in a new XR window, not the exact page: the window
+  manager's `OPEN_WINDOW` takes an intent URI and cannot carry a PendingIntent. Broadcast and service intents are
+  sent unchanged.
 
 Parent device test after building and installing the Shell APK:
 
 ```powershell
 adb shell am start -a android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+# or, without the UI:
+adb shell cmd notification allow_listener org.hzos.shell/org.hzos.shell.HzosNotificationListenerService
 adb shell settings get secure enabled_notification_listeners
+adb shell cmd notification post -t Title hzos1 Text
 ```
 
 Enable **HZOS Shell notifications** in Android's UI, return to Shell, and confirm the bell/count opens the feed.

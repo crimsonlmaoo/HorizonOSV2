@@ -11,9 +11,14 @@ import android.content.Intent;
  */
 public final class XrInputReceiver extends BroadcastReceiver {
     public static final String ACTION_XR_POINTER = "org.hzos.shell.action.XR_POINTER";
+    public static final String ACTION_XR_SCROLL = "org.hzos.shell.action.XR_SCROLL";
+    public static final String ACTION_XR_BACK = "org.hzos.shell.action.XR_BACK";
 
     @Override public void onReceive(Context context, Intent intent) {
-        if (intent == null || !ACTION_XR_POINTER.equals(intent.getAction())) return;
-        ShellActivity.dispatchXrPointer(intent);
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (ACTION_XR_POINTER.equals(action)) ShellActivity.dispatchXrPointer(intent);
+        else if (ACTION_XR_SCROLL.equals(action)) ShellActivity.dispatchXrScroll(intent);
+        else if (ACTION_XR_BACK.equals(action)) ShellActivity.dispatchXrBack(intent);
     }
 }

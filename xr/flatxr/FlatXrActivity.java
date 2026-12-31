@@ -143,6 +143,12 @@ public final class FlatXrActivity extends Activity {
         final FlatXrActivity activity = active;
         if (activity == null || !activity.shell || command == null) return;
         String action = command.getAction();
+        if ("com.hzos.flatxr.action.DOCK_RESIZE".equals(action)) {
+            int width = command.getIntExtra("width", 0);
+            int height = command.getIntExtra("height", 0);
+            activity.mainHandler.post(() -> activity.nativeSetDockLayerSize(width, height));
+            return;
+        }
         if ("com.hzos.flatxr.action.CLOSE_WINDOW".equals(action)) {
             int slot = command.getIntExtra("slot", -1);
             activity.mainHandler.post(() -> activity.closeAppWindow(slot));
@@ -202,6 +208,44 @@ public final class FlatXrActivity extends Activity {
     private void onCloseAppWindow(int slot) {
         Log.i(TAG, "close button clicked on app window slot=" + slot);
         mainHandler.post(() -> closeAppWindow(slot));
+    }
+
+    /** Called from flatxr.cpp with controller thumbstick scroll for a v71 shell layer. */
+    @SuppressWarnings("unused")
+    private void onShellScroll(int widget, float x, float y) {
+        Intent intent = new Intent("org.hzos.shell.action.XR_SCROLL");
+        intent.setComponent(new ComponentName(SHELL_PACKAGE, "org.hzos.shell.XrInputReceiver"));
+        intent.putExtra("widget", widget);
+        intent.putExtra("x", x);
+        intent.putExtra("y", y);
+        sendBroadcast(intent);
+    }
+
+    /** Called from flatxr.cpp with a one-shot controller B/Y press for a v71 shell layer. */
+    @SuppressWarnings("unused")
+    private void onShellBack(int widget) {
+        Intent intent = new Intent("org.hzos.shell.action.XR_BACK");
+        intent.setComponent(new ComponentName(SHELL_PACKAGE, "org.hzos.shell.XrInputReceiver"));
+        intent.putExtra("widget", widget);
+        sendBroadcast(intent);
+    }
+
+    /** Called from flatxr.cpp when controller scroll is aimed at an app window. */
+    @SuppressWarnings("unused")
+    private void onAppScroll(int slot, float x, float y) {
+        if (slot < 0 || slot >= MAX_APP_WINDOWS) return;
+        final AppWindow w = appWindows[slot];
+        if (w == null || w.closed) return;
+        execInput(w, "roll", String.valueOf(Math.round(x)), String.valueOf(Math.round(y)));
+    }
+
+    /** Called from flatxr.cpp when controller B/Y is aimed at an app window. */
+    @SuppressWarnings("unused")
+    private void onAppBack(int slot) {
+        if (slot < 0 || slot >= MAX_APP_WINDOWS) return;
+        final AppWindow w = appWindows[slot];
+        if (w == null || w.closed) return;
+        execInput(w, "keyevent", String.valueOf(KeyEvent.KEYCODE_BACK));
     }
 
     /** Called from flatxr.cpp on the render thread with a gaze pointer event for an app window content. */
@@ -316,6 +360,7 @@ public final class FlatXrActivity extends Activity {
                 APP_HEIGHT, APP_DENSITY, w.surface, DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
                         | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY | VIRTUAL_DISPLAY_FLAG_TRUSTED);
         w.displayId = w.display.getDisplay().getDisplayId();
+        setLocalImePolicy(w.displayId);
         appWindows[slot] = w;
         nativeAddAppWindow(slot, w.texture, w.displayId);
         Log.i(TAG, "opening app window slot=" + slot + " pkg=" + pkg + " display=" + w.displayId + " launch=" + launch);
@@ -328,6 +373,19 @@ public final class FlatXrActivity extends Activity {
         } catch (RuntimeException error) {
             Log.e(TAG, "cannot launch " + pkg + " on display " + w.displayId, error);
             closeAppWindow(slot);
+        }
+    }
+
+    /** The OpenXR app display must host its IME locally so text entry appears in the XR window. */
+    private void setLocalImePolicy(int displayId) {
+        try {
+            Class<?> globalClass = Class.forName("android.view.WindowManagerGlobal");
+            Object global = globalClass.getMethod("getInstance").invoke(null);
+            Method setPolicy = globalClass.getMethod("setDisplayImePolicy", int.class, int.class);
+            setPolicy.invoke(global, displayId, 0); // WindowManager.DISPLAY_IME_POLICY_LOCAL
+            Log.i(TAG, "local IME policy set for app display " + displayId);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            Log.w(TAG, "cannot set local IME policy for app display " + displayId, error);
         }
     }
 
@@ -504,6 +562,7 @@ public final class FlatXrActivity extends Activity {
                 return;
             }
             BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = 1;
             options.inPreferredConfig = Bitmap.Config.ARGB_8888;
             while (bounds.outWidth / options.inSampleSize > ENVIRONMENT_MAX_WIDTH * 2
                     || bounds.outHeight / options.inSampleSize > ENVIRONMENT_MAX_HEIGHT * 2) {
@@ -541,6 +600,8 @@ public final class FlatXrActivity extends Activity {
     private native void nativeAddAppWindow(int slot, SurfaceTexture texture, int displayId);
 
     private native void nativeRemoveAppWindow(int slot);
+
+    private native void nativeSetDockLayerSize(int width, int height);
 
     private native void nativeShellKeyDown();
 

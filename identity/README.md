@@ -64,7 +64,7 @@ adapter or claim a TEE path based only on a service name.
 - `BrowserOAuthPkceFlow` uses a 32-byte random state and verifier, S256 PKCE,
   constant-time state comparison, one-use pending records, and a 10-minute
   expiry. It now rejects duplicate state/code/error parameters and callback
-  fragments, and the request rejects URL user information and fragments. The
+  fragments (except the empty `#_=_` that Facebook Login appends), and the request rejects URL user information and fragments. The
   class is OAuth authorization-code plumbing; it does not implement OIDC nonce
   or ID-token validation. An OIDC provider adapter must add and validate nonce
   before trusting an ID token. The host app remains responsible for verified
@@ -86,7 +86,7 @@ python -u -X utf8 -m unittest discover -s identity\tests -p 'test_*.py' -v
 python -u -X utf8 hzos.py validate
 ```
 
-The first command runs the seven focused synthetic-certificate tests. The second
+The first command runs the eight focused synthetic-certificate tests. The second
 runs repository syntax checks and all discovered offline unit-test groups; it
 does not contact a device or network.
 

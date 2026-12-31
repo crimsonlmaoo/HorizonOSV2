@@ -35,6 +35,7 @@ final class NotificationSurface extends FrameLayout {
     private final TextView accessButton;
     private final TextView empty;
     private final LinearLayout notifications;
+    private final ScrollView scroller;
 
     NotificationSurface(Context context, Actions actions) {
         super(context);
@@ -68,7 +69,7 @@ final class NotificationSurface extends FrameLayout {
         accessButton.setContentDescription("Open Android notification access settings");
         card.addView(accessButton, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)));
 
-        ScrollView scroller = new ScrollView(context);
+        scroller = new ScrollView(context);
         scroller.setFillViewport(true);
         notifications = new LinearLayout(context);
         notifications.setOrientation(LinearLayout.VERTICAL);
@@ -80,6 +81,11 @@ final class NotificationSurface extends FrameLayout {
         empty = text("No notifications", 16, SECONDARY);
         empty.setGravity(Gravity.CENTER);
         empty.setPadding(dp(24), dp(24), dp(24), dp(24));
+    }
+
+    /** Moves the open feed from the XR controller thumbstick. Positive stick Y scrolls up the list. */
+    void scroll(float x, float y) {
+        scroller.scrollBy(Math.round(x), -Math.round(y));
     }
 
     void show(boolean visible) {
@@ -115,15 +121,18 @@ final class NotificationSurface extends FrameLayout {
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rowParams.bottomMargin = dp(10);
-        notifications.addView(row, rowParams);
+        row.setLayoutParams(rowParams);
 
         LinearLayout top = new LinearLayout(getContext());
         top.setGravity(Gravity.CENTER_VERTICAL);
         TextView app = text(entry.appName, 13, SECONDARY);
         top.addView(app, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView dismiss = smallButton("Dismiss", () -> actions.dismiss(entry.key));
-        dismiss.setContentDescription("Dismiss notification from " + entry.appName);
-        top.addView(dismiss);
+        // Android refuses to cancel ongoing notifications for a listener, so they get no button.
+        if (entry.clearable) {
+            TextView dismiss = smallButton("Dismiss", () -> actions.dismiss(entry.key));
+            dismiss.setContentDescription("Dismiss notification from " + entry.appName);
+            top.addView(dismiss);
+        }
         row.addView(top);
 
         String channel = entry.channelName.isEmpty() ? "" : " · " + entry.channelName;

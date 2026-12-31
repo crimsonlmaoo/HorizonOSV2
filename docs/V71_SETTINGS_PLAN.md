@@ -35,7 +35,7 @@ flowchart LR
 | Surface | Concrete owner and contract | State / limitation |
 |---|---|---|
 | HZOS Shell Settings button | `ui/hzos-shell/src/org/hzos/shell/ShellActivity.java` calls `openPanel(V71Panel.SETTINGS, "")`. | Opens the hosted v71 Settings panel in the Shell's existing content widget. It is not the standalone `Settings.apk`. |
-| Hosted v71 Settings and Quick Settings | Package `com.oculus.panelapp.settings`; services `com.oculus.panelapp.settings.SettingsStandalonePanelService` and `com.oculus.panelapp.quicksettings.QuickSettingsStandalonePanelService`; bind action `com.oculus.vrshell.SHELL_MAIN`. `PanelSession` passes the host `Surface`, socket, and optional panel URI. | Current hosted build is `artifacts/hzos-panel-host/SettingsPanelApp-v71-hosted.apk`, SHA-256 `4f6d99e527050806fd1dffff552649c76fe25a0dcf012871738dd50d9548b751`. Both panels rendered on the headset in the documented v71-host test. Several controls are stubbed or untested; see the matrix. |
+| Hosted v71 Settings and Quick Settings | Package `com.oculus.panelapp.settings`; services `com.oculus.panelapp.settings.SettingsStandalonePanelService` and `com.oculus.panelapp.quicksettings.QuickSettingsStandalonePanelService`; bind action `com.oculus.vrshell.SHELL_MAIN`. `PanelSession` passes the host `Surface`, socket, and optional panel URI. | Current hosted build is `artifacts/hzos-panel-host/SettingsPanelApp-v71-hosted.apk`, SHA-256 `efa791c4b794cd3542613c678caae4750e5b13afa1e54ec1aaa0cc34f269caae`. Both panels rendered on the headset in the documented v71-host test, with the build before the [controller client change](#controller-status-next-to-the-v210-cms) (`4f6d99e5...`). Several controls are stubbed or untested; see the matrix. |
 | Navigator / Quick Settings entry | `com.oculus.systemux/.panelapp.anytimeui.AnytimeUIPanelService` is the persistent AnytimeUI dock. Its launch output includes `systemux://settings`, `systemux://quick_settings`, and other routes. HZOS Shell handles `launch` messages. | Dock rendered in Shell and XR. Route dispatch is implemented; optional Meta notification/account providers can still be absent. |
 | General Android Settings | `new Intent(Settings.ACTION_SETTINGS)` (`android.settings.SETTINGS`) currently appears on the Shell recovery card. Explicit known component: `com.android.settings/com.android.settings.homepage.SettingsHomepageActivity`. | AOSP/GSI app remains installed. Use this for Android system pages and fallback. The separate XR-window launch path exists in code but a Settings activity on that window is not documented as device-tested. |
 | Meta Settings fork APK | `artifacts/v71-ui/51203760112800150/files/system_ext/priv-app/Settings/Settings.apk`, package `com.android.settings`; built copy `artifacts/hzos-settings/Settings-v71-resigned.apk`. | Package collision with GSI Settings. Not a sideload path. Image replacement would need coherent platform signing, privileged permission allowlisting, matching services, and image integration. |
@@ -66,7 +66,7 @@ Android action strings below are standard intent actions resolved by the GSI. An
 | Display / brightness | `android.settings.DISPLAY_SETTINGS` | Settings Display page and Quick Settings brightness slider | **Not functional through the current v71 host build.** `patch_panel_host.py` stubs `getDisplayBrightness` / `setDisplayBrightness` and refresh-rate calls; display warmth and search may wait forever for absent `vrdevice`. | Keep Android display settings available. Implement Quest brightness/refresh through a matching `vrdevice` + `settingsproxy`/composer path or a verified Android display API. Remove the stubs only after service readiness and real read/write tests. |
 | Sound / volume | `android.settings.SOUND_SETTINGS` | Quick Settings volume slider; v71 audio UI | **UI partial; effect unverified.** The panel is visible; available evidence does not establish each slider's effect on Quest output routes. Android audio services are the general fallback. | Route sound options to GSI Settings. For the headset panel, use Android `AudioManager`/audio policy only where the output route is confirmed. Preserve XR Volume Down gaze-click handling. |
 | Notifications | `android.settings.NOTIFICATION_SETTINGS` | Settings Notifications page; AnytimeUI notification bell/provider path | **Partial.** Settings surface and dock render. AnytimeUI's `NotificationDataSetService` depends on notification providers; docs say provider absence can leave the client unready. Android notification settings are distinct from Meta's headset notification inbox. | Route Android channels to AOSP. Show Meta inbox only when its provider is connected; otherwise show a truthful unavailable/empty state. |
-| Controllers | `android.settings.BLUETOOTH_SETTINGS` for Android pairing fallback | Settings Devices / Controllers; `systemux://controller-settings` -> `/controllers`; Meta v2.10 driver also contains `com.oculus.action.OPEN_CONTROLLER_PAIRING` | **UI partial; input blocked.** Controller page opened in Shell, but the documented current runtime reports `no controllers connected`; only a stick-free virtual input device exists. Pairing flow and Touch input are unverified. Vendor HIDL has controller-provider interfaces, but that does not establish an end-to-end input path. | Keep route to v71 controller page and Android Bluetooth fallback. Integrate and verify the real stock controller service/HAL and pairing action; report connected only from real controller state. |
+| Controllers | `android.settings.BLUETOOTH_SETTINGS` for Android pairing fallback | Settings Devices / Controllers; `systemux://controller-settings` -> `/controllers`; Meta v2.10 driver also contains `com.oculus.action.OPEN_CONTROLLER_PAIRING` | **UI partial; input blocked.** Controller page opened in Shell, but the documented current runtime reports `no controllers connected`; only a stick-free virtual input device exists. Pairing flow and Touch input are unverified. Vendor HIDL has controller-provider interfaces, but that does not establish an end-to-end input path. | Keep route to v71 controller page and Android Bluetooth fallback. Integrate and verify the real stock controller service/HAL and pairing action; report connected only from real controller state. Status now comes through the read-only bridge described in [Controller status next to the v2.10 CMS](#controller-status-next-to-the-v210-cms). |
 | Hand tracking | No GSI Settings equivalent; Oculus preference action is the handler | `systemux://settings/hands?setting=hands_hand_tracking` | **Blocked.** Panel route exists. `hand_tracking_enabled` is system-scope (`system.db`); `hand_tracking_opt_in` is cross-user (`user0.db`). Runtime remains at zero hand frames / `CREATED`; docs identify an unresolved VROS/PAL provider and v71/v2.10 preference protocol mismatch. Seeded prefs are not a working toggle. | Keep the exact v71 user-facing path, bridge both preference protocols with correct per-key grants, and require a real tracking service/PAL path. Show “unavailable” until the service confirms active state. Never synthesize tracking success. |
 | Accounts / authentication | `android.settings.SYNC_SETTINGS`; `android.settings.ADD_ACCOUNT_SETTINGS` | Profiles tile; AnytimeUI profile/avatar routes | **Partial / account-dependent.** Generic Android accounts belong to GSI Settings. Meta Profiles and People require matching Horizon/account services and real sign-in; no account state should be invented. | Route Android accounts to GSI Settings. Route Meta profile to the authentic Horizon sign-in only if its service is installed and reachable; otherwise explain it is unavailable. |
 | Apps | `android.settings.APPLICATION_SETTINGS`; per-app `android.settings.APPLICATION_DETAILS_SETTINGS` with `package:<id>` URI | v71 Settings Apps page; Library Applications page | **Partial.** Library's local PackageManager provider renders `All (19)` and a test app launch was verified. This covers inventory/launch, not all app-management controls. Hosted v71 App permissions can crash at `getPermissionFlags`; Android Settings is the general app-details/permissions fallback. | Keep HZOS Shell responsible for local app discovery/launch and route Android app details/permissions to AOSP. Keep uninstall/permission changes in PackageManager-owned flows. |
@@ -100,6 +100,111 @@ Android action strings below are standard intent actions resolved by the GSI. An
 - The documented v71 Controller page is not a controller data path. Stock controller/HAL interfaces and advertised actions need end-to-end pairing and event verification; don't infer success from a page opening or Bluetooth being enabled.
 - Hand tracking is gated through PreferencesManager and then a separate runtime/VROS modality path. The documented missing `horizonos.perception.tracking.ITrackedDataSource.hands.so` / VROS response remains a real blocker. A UI preference must not claim tracking is on while the tracker remains inactive.
 - The actual Meta notification, profile/account, store, pairing, capture, and OTA surfaces can depend on Horizon applications and provider services which are absent or incomplete on the GSI. Use Android-owned fallbacks or explicit unavailable states.
+
+## Controller status next to the v2.10 CMS
+
+Offline work, 2026-12-31. **Not yet run on the headset.** Tags: **[V]** verified in the binaries, **[T]** covered by an
+offline test, **[?]** needs the device.
+
+### Answer
+
+Settings no longer has to be disabled while controllers run, once the three parts below are installed together:
+
+| Part | File | Role |
+|---|---|---|
+| Bridge | `xr/java/RemoteServiceCompat.java` | Publishes `hzos.remoteservice.v71`. Answers v71 calls, and asks CMS only for status |
+| Panel client | `ui/hzos-panel-host/compat-src/com/oculus/os/ControlsV71.java` | HZOS replacement for v71's `com.oculus.os.Controllers`, added to the APK as `classes3.dex`. Knows only the bridge |
+| Patch and gate | `ui/hzos-panel-host/patch_remote_client.py` | Points the Settings dex at the new client. Fails the build if the APK can still name CMS |
+
+Settings shows controller connection, model, battery and tracking. It cannot pair, unpair, update or reset a controller.
+Pair under stock Horizon OS.
+
+### What the binaries show
+
+- **The name is not in the Settings APK.** `com.oculus.os.Controllers` in the shared library `com.oculus.os.platform`
+  looks up `OVRRemoteService` [V]. A patch that searches the APK for that string finds nothing.
+- **The numbers differ as documented.** v71 has 26 calls and v2.10 has 23. Both were read from the framework jars and,
+  separately, from the native code. For v2.10 that is the dispatcher in `libremoteservice.so` that receives the calls [V][T].
+- **Renumbering alone would not work.** v2.10 `RemoteStatus` has an extra `isAttached` after the battery level and an extra
+  `controllerType` at the end, and its model list has a new entry in the middle [V]. A v71 reader would take
+  `isAttached` for the connection state.
+- **Settings never calls pair or unpair.** Its code uses `Controllers` for status, battery, tracking and two thumbstick
+  resets [V]. The harmful numbers are a property of the interface, not something a Settings page triggers today.
+- **CMS also checks its callers.** Every status, pairing and update method requires `horizonos.permission.READ_` or
+  `MODIFY_CONTROLLER_STATUS`; unpair and update require `MODIFY` [V]. v71 Settings asks only for the older
+  `com.oculus.permission.*` names, so Android cannot grant it the new ones. This is a second, independent barrier.
+- **The dock has the same client.** `SystemUX` uses `Controllers` for thumbstick calibration, and creating one registers
+  with `OVRRemoteService`. `VrShell` uses it too, but is disabled. Disabling Settings therefore never covered everything.
+  SystemUX has no pair or unpair call either [V].
+
+Hashes: v71 `com.oculus.os.platform.jar` `18be1193...`, v2.10 `063dc81f...`, v2.10 `libremoteservice.so` `d4e4eb77...`,
+v2.10 `libcmsservice-headset.so` `a0416a9e...`.
+
+### Call table
+
+| v71 code | v71 call | v2.10 code | Bridge |
+|---|---|---|---|
+| 1, 2, 3 | `getSupportedDeviceTypes`, `...ControllerDeviceTypes`, `getAllSupportedDeviceTypes` | 1, 2, 3 | Asks CMS. Types above 2 are removed, because Settings shows an unknown type as the first controller |
+| 4 | `getDeviceTypeDescription` | 4 | Asks CMS |
+| 5 | `getPairedDeviceStatus` | 5 | Asks CMS and rewrites `RemoteStatus` in the v71 form |
+| 18, 19 | `registerStatusCallback`, `unregisterStatusCallback` | 13 once, at start | Handled in the bridge. CMS sees one callback, from the bridge |
+| 14, 26 | `unpairDevice`, `checkForUpdate` | never sent | Returns false |
+| 15, 16, 17 | `scanAndPairDevice`, `...ById`, `...Filtered` | never sent | Returns 4, `INTERNAL_ERROR` |
+| 22 | `verifyControllersConnectable` | never sent | Returns an empty list |
+| 23, 24 | `updateDeviceTrackingStatus`, `updateBrightnessLevel` | never sent | One-way, ignored |
+| 6 to 13, 20, 21, 25, others | OTA, Wi-Fi, charging, extended connection, power callback, debug, event fd | never sent | `UnsupportedOperationException` |
+
+### Why it fails closed
+
+1. The bridge never forwards a caller's data. It builds each CMS request itself, and one function refuses every v2.10
+   code except 1, 2, 3, 4, 5 and 13. v2.10 `unregisterStatusCallback` (14) is left out as well, because 14 is
+   `unpairDevice` in v71.
+2. The client has no fallback. Without the bridge, Settings shows no controllers, even while CMS is running [T].
+3. After the change nothing in the Settings dex leads to the original client: of the 282 library classes it can reach,
+   none is `Controllers`, `ControllersManager`, `TrackingInjection`, `CMController` or `IRemoteService` [V].
+4. The build deletes its output if any APK entry contains a CMS service name, one of those classes or a
+   `horizonos.permission.*` request.
+5. The bridge serves only root, system, shell, and Settings or SystemUX signed with HZOS Shell's key.
+6. The bridge exits when CMS does. Panels reconnect when both are back.
+
+Rejected alternatives: renaming the service inside CMS would also affect v2.10 clients such as `pairing_ctl` and the
+framework classes in VrDriver. Editing the shared jar needs a changed image or a mount that is lost at reboot, after which
+Settings would silently use CMS again. A class of the same name in the APK is ignored, because Android searches shared
+libraries first.
+
+### Build and test
+
+```powershell
+python -u -X utf8 ui\hzos-panel-host\build.py --target settings
+python -u -X utf8 ui\hzos-panel-host\patch_remote_client.py artifacts\hzos-panel-host\SettingsPanelApp-v71-hosted.apk
+python -u -X utf8 xr\stage.py tools
+python -u -X utf8 -m unittest discover -s xr\tests -p test_remote_service.py -v
+python -u -X utf8 -m unittest discover -s ui\hzos-panel-host\tests -v
+```
+
+The bridge tests send every v71 code, unknown codes and malformed requests to a fake CMS that uses the v2.10 numbers and
+fails on anything but the six allowed calls. They then compare the table with the real binaries under `artifacts\`.
+
+`xr/scripts/hzxr.sh` must start the bridge after CMS and stop disabling Settings when the installed APK passes the same
+check. Until that is integrated, it keeps disabling Settings, which is safe.
+
+### Check on the headset
+
+1. Stop CMS (`hzxr.sh cms stop`), install the new Settings APK, push the new `tools/`, then run `hzxr.sh cms`.
+2. `service check hzos.remoteservice.v71` and `service check OVRRemoteService` both say found.
+3. Open Quick Settings. `dumpsys hzos.remoteservice.v71` lists `registerStatusCallback` and `getPairedDeviceStatus`, one or
+   more callbacks and `denied callers x0`.
+4. Refusal test, safe because it goes to the bridge: `service call hzos.remoteservice.v71 14 i32 0` returns 0 and
+   `/data/local/tmp/hzxr/remote-compat.log` says `refused unpairDevice`. **Never send this to `OVRRemoteService`.**
+5. The log must not contain `Failed to connect to service OVRRemoteService` from a Settings process.
+6. Both controllers are still paired and no firmware line appears.
+7. Kill the bridge: Settings keeps running and shows no controllers.
+
+### Open points
+
+- Class loading of `ControlsV71` and the Binder calls themselves have only run against fakes [?].
+- If SELinux is enforcing, an app may not find a service without its own label. It would then show no controllers [?].
+- A panel APK installed while CMS runs is not checked until the next `hzxr.sh cms`. Stop CMS before installing one.
 
 ## Ordered implementation
 

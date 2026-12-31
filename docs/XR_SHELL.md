@@ -279,6 +279,34 @@ keys, so the focused-activity `dispatchKeyEvent` path is not enough. FlatXr regi
   `org.hzos.shell.action.XR_POINTER` (action/x/y/downTime/eventTime) to
   `org.hzos.shell.XrInputReceiver`; `XrShellActivity` (registered as `activeXrHost`)
   synthesises a `MotionEvent` and calls `decorView.dispatchTouchEvent` on the UI thread.
+- Dock pointer coordinates are normalized inside the resized v71 layer. `XrShellActivity` dispatches
+  full-shell frame pixels to the decor view; `PanelView` converts the dock view position into a local
+  fraction of the drawn dock crop, and `PanelSession` forwards that fraction as the `layeredInput`
+  `u/v`. `DockGeometry` uses the live `layerResize` dimensions to fit the crop and preserve its aspect
+  ratio, but does not multiply pointer fractions by `layerSize / frameSize`.
+- The previous `sourceX/sourceY` calculation applied that extra ratio: at 202 dpi, Anytime is
+  `1010x81` inside a `1293x808` panel buffer, so the old horizontal scale was `1010/1293 = 0.781`.
+  A tile at 75% of the visible dock therefore received about 59% of the panel's input width; the same
+  mistake scaled vertical input by `81/808`. At 223 dpi the reported `1115x89` layer and `1427x892`
+  panel buffer produce the same error. Tests use the five dock tile centers from
+  `evidence/xr-shell-dock-widget.png` and verify their normalized coordinates and pixel centers at both
+  densities.
+- ShellActivity sends Anytime's latest layer width/height to FlatXr when they change. FlatXr derives
+  the dock content top from `1080 - round(1920 * layerHeight / layerWidth)` and uses it for the crop,
+  title handle, rounded top corners and hit test. The recorded `1010x81` layer gives top `926`; the
+  `1115x89` layer gives top `927`.
+- **Touch controller actions** use `/interaction_profiles/oculus/touch_controller` with separate left
+  and right subaction paths. The aim pose selects the nearest widget and shows a thin cyan ray plus the
+  existing hit dot on that widget. Trigger sends click, hold and drag events to shell/app content; a
+  short 30 ms haptic pulse accompanies a valid press. Grip grabs whichever widget is aimed at and keeps
+  its full relative position/orientation to the controller pose, including depth. Thumbstick axes
+  scroll the aimed layer, and right B / left Y send Back. While notifications are open, scroll moves
+  the feed and B/Y closes it. The right hand is selected when it is the only tracked hand; when a pose
+  disappears FlatXr releases any active pointer/grab and returns to gaze plus Volume Down. If the
+  runtime reports a different active hand, the selected aim and controls switch without restarting.
+- Each app VirtualDisplay requests the local IME display policy so a text field can show its keyboard
+  inside the XR app window. The v71 panorama decoder starts at `inSampleSize=1` before choosing any
+  larger decode scale.
 - `XrShellActivity` hides the **HZOS XR** dock pill (`xrHost`); the main-display dock
   pill routes through `launchFlatXrFromDock`/`openApp()` adding `world=true` +
   `shell=true`; `hzxr.sh client shell` starts FlatXr with `--ez shell true`; the
@@ -342,15 +370,13 @@ a staged HZOS library); the device file is 53 lines / 1326 bytes.
   tap at center still sends `gaze pointer action=0/1 x=960 y=540`.
 - Power: `mWakefulness=Awake`, `svc power stayon true` while viewing.
 
-Known limits: movement slides a widget in its own plane (no rotation/depth grab yet);
-the title strips are FlatXr overlays (not part of the Android content); each launch
+Known limits: gaze + Volume Down movement slides a widget in its own plane; the title strips are
+FlatXr overlays (not part of the Android content); each launch
 leaves the previous `XrShellActivity` task in the background; exiting FlatXr still
 leaves the runtime's black presentation window until `hzxr.sh stop; hzxr.sh start`.
-App windows (up to 4) can be moved by their title bar and closed with the X button, but
-cannot be resized or rotated yet; app content input is gaze-pointer `input tap`/`motionevent`
-(there is no text keyboard surface for them yet); closing an app window force-stops that
-package on the device.
-Controller tracking is not working yet: the runtime logs "no controllers connected" and
-falls back to hand mode (which also times out); only a stub `Quest 2 Touch (stick-free)`
-virtual input device is present — no Touch controller poses/buttons reach the runtime.
+App windows (up to 4) can be moved with the new grip action and closed with the X button, but
+cannot be resized yet; closing one force-stops that package. Controller action wiring is now in
+FlatXr, but headset verification still depends on the separate controller-tracking bring-up. The
+last recorded device run had no live Touch pose/button input, so it did not verify the ray, haptics,
+scroll, Back or runtime controller appearance/disappearance behavior.
 Hand tracking remains documented in `docs/HAND_TRACKING_VROS.md`.

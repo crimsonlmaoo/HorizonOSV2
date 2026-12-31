@@ -178,11 +178,11 @@ def _key_usage(is_ca):
 
 
 def _certificate(subject, issuer, public_private_key, signing_private_key,
-                 serial, extensions):
+                 serial, extensions, not_after=b"350101000000Z"):
     version = _context(0, _positive_integer(2))
     validity = _tlv(0x30,
                     _tlv(0x17, b"250101000000Z")
-                    + _tlv(0x17, b"350101000000Z"))
+                    + _tlv(0x17, not_after))
     tbs = _tlv(0x30,
                version
                + _positive_integer(serial)
@@ -248,6 +248,18 @@ class AttestationVerifierTests(unittest.TestCase):
                                   [_basic_constraints(True), _key_usage(True)])
         with self.assertRaisesRegex(AttestationVerificationError, "ECDSA signature"):
             verify_attestation(chain, other_root, _CHALLENGE)
+
+    def test_expired_copy_of_a_reissued_root_is_anchored_by_its_key(self):
+        chain, root, leaf = _bundle()
+        extensions = [_basic_constraints(True), _key_usage(True)]
+        expired = _certificate("Synthetic Root", "Synthetic Root", _ROOT_PRIVATE, _ROOT_PRIVATE,
+                               4, extensions, not_after=b"250201000000Z")
+        self.assertTrue(verify_attestation([leaf, expired], root, _CHALLENGE).chain_verified)
+        with self.assertRaisesRegex(AttestationVerificationError, "validity"):
+            verify_attestation([leaf, expired], expired, _CHALLENGE)
+        other_key = _certificate("Synthetic Root", "Synthetic Root", 13, 13, 5, extensions)
+        with self.assertRaises(AttestationVerificationError):
+            verify_attestation([leaf, other_key], root, _CHALLENGE)
 
     def test_malformed_attestation_extension_is_rejected(self):
         chain, root, _leaf = _bundle(malformed=True)

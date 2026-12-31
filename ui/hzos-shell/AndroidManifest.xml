@@ -95,6 +95,8 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="org.hzos.shell.action.XR_POINTER" />
+                <action android:name="org.hzos.shell.action.XR_SCROLL" />
+                <action android:name="org.hzos.shell.action.XR_BACK" />
             </intent-filter>
         </receiver>
     </application>

@@ -61,6 +61,7 @@
                 <action android:name="com.hzos.flatxr.action.OPEN_WINDOW" />
                 <action android:name="com.hzos.flatxr.action.CLOSE_WINDOW" />
                 <action android:name="com.hzos.flatxr.action.CLOSE_ALL_WINDOWS" />
+                <action android:name="com.hzos.flatxr.action.DOCK_RESIZE" />
             </intent-filter>
         </receiver>
         <!-- Global Volume Down key filter so clicks work even when an app window owns input focus. -->

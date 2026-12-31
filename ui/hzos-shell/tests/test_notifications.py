@@ -29,7 +29,7 @@ class NotificationContractTests(unittest.TestCase):
             "onNotificationPosted(StatusBarNotification sbn, RankingMap rankingMap)",
             "onNotificationRemoved(StatusBarNotification sbn, RankingMap rankingMap,",
             "onNotificationRankingUpdate(RankingMap rankingMap)", "cancelNotification(key)",
-            "getNotificationChannels(packageName, user)", "sbn.getGroupKey()",
+            "ranking.getChannel()", "sbn.getGroupKey()", "keyguard.isKeyguardSecure()",
             "redactPrivateContent()", "keyguard.isDeviceLocked()", "Display.STATE_DOZE",
             "Display.STATE_DOZE_SUSPEND", "!power.isInteractive()",
         ):
@@ -48,6 +48,12 @@ class NotificationContractTests(unittest.TestCase):
             with self.subTest(required=required):
                 self.assertIn(required, source)
 
+    def test_settings_routes_fall_back_to_android_settings_when_v71_settings_is_disabled(self):
+        shell = (SOURCE / "ShellActivity.java").read_text(encoding="utf-8")
+        self.assertIn("!isInstalled(panel) && start(androidSettings(uri))", shell)
+        self.assertIn("Settings.ACTION_WIFI_SETTINGS", shell)
+        self.assertIn("Settings.ACTION_BLUETOOTH_SETTINGS", shell)
+
     def test_feed_route_dock_badge_settings_open_actions_dismiss_and_back(self):
         shell = (SOURCE / "ShellActivity.java").read_text(encoding="utf-8")
         surface = (SOURCE / "NotificationSurface.java").read_text(encoding="utf-8")
@@ -57,7 +63,8 @@ class NotificationContractTests(unittest.TestCase):
             "NotificationStore.removeObserver(this)", "pane.notificationShortcut",
             "pane.notifications", "Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS",
             "entry.contentIntent.send", "action.pendingIntent.send", "ActivityOptions",
-            "setLaunchDisplayId", "NotificationStore.dismiss(key)",
+            "MODE_BACKGROUND_ACTIVITY_START_ALLOWED", "openInXrWindow(entry.contentIntent)",
+            "openInXrWindow(action.pendingIntent)", "entry.autoCancel", "NotificationStore.dismiss(key)",
             "if (notificationsOpen)",
         ):
             with self.subTest(required=required):
@@ -67,6 +74,9 @@ class NotificationContractTests(unittest.TestCase):
         self.assertIn("actions.dismiss(entry.key)", surface)
         self.assertIn("ENTRIES.put(entry.key, entry)", store)
         self.assertIn("Collections.sort(copy", store)
+        # row() must not attach the view: setNotifications() adds it, and a second parent throws.
+        self.assertIn("notifications.addView(row(entry))", surface)
+        self.assertNotIn("notifications.addView(row,", surface)
 
 
 if __name__ == "__main__":

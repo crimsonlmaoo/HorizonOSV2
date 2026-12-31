@@ -31,6 +31,9 @@ Lock pattern wording (SettingsPanelApp only)
     now takes its own "no lock is set" branch. The lock status query itself, and the
     re-authentication and app lock checks that use it, are unchanged.
 
+Controller status client (SettingsPanelApp only)
+    See patch_remote_client.py.
+
 Unknown Sources tab (LibraryPanelApp only)
     v71 ships the tab behind a DeviceConfig flag whose bundled default is off. The local default is
     set to on, because it is the part of the v71 Library that lists apps installed without an
@@ -42,12 +45,15 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+import shutil
 import struct
 import sys
+import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "v71-port"))
 import dex_patch  # noqa: E402
 import patch_vrshell_manifest as axml  # noqa: E402
+from build_v71_panel_ui import find_sdk, run  # noqa: E402
 
 HOST_PERMISSION = "org.hzos.permission.HOST_V71_PANEL"
 ATTR_PERMISSION_ID = 0x01010006
@@ -129,6 +135,38 @@ LOCKSCREEN_HELPER = "Lcom/oculus/common/appsutil/LockscreenManagerHelper;"
 
 class PatchError(RuntimeError):
     pass
+
+
+def compile_dex(source: pathlib.Path, tools: pathlib.Path) -> bytes:
+    """Compile one HZOS Java source into a dex file that is added to a panel APK."""
+    javac = shutil.which("javac")
+    if not javac:
+        raise PatchError(f"javac is required to compile {source.name}")
+    platforms = sorted((find_sdk() / "platforms").glob("android-*/android.jar"))
+    if not platforms:
+        raise PatchError("Android SDK platform android.jar not found")
+    android_jar = platforms[-1]
+    if not source.is_file():
+        raise PatchError(f"missing source: {source}")
+    with tempfile.TemporaryDirectory(prefix="hzos-panel-dex-") as temporary:
+        work = pathlib.Path(temporary)
+        classes = work / "classes"
+        dex_dir = work / "dex"
+        classes.mkdir()
+        dex_dir.mkdir()
+        run([javac, "-encoding", "UTF-8", "-source", "8", "-target", "8", "-bootclasspath",
+             str(android_jar), "-d", str(classes), str(source)])
+        d8 = tools / ("d8.bat" if (tools / "d8.bat").exists() else "d8")
+        compiled_classes = sorted(str(path) for path in classes.rglob("*.class"))
+        if not compiled_classes:
+            raise PatchError(f"javac did not produce classes for {source.name}")
+        run([str(d8), "--min-api", "30", "--lib", str(android_jar), "--output", str(dex_dir),
+             *compiled_classes],
+            batch=True)
+        compiled = dex_dir / "classes.dex"
+        if not compiled.is_file():
+            raise PatchError(f"D8 did not produce a dex for {source.name}")
+        return compiled.read_bytes()
 
 
 def _insns(dex: dex_patch.Dex, cls: str, name: str, proto: str) -> int:

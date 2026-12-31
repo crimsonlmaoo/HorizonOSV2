@@ -440,8 +440,8 @@ Nothing in this section has run on the headset. The checks were made on the sour
 | Item | State | Where |
 |---|---|---|
 | `wifi.direct` feature, both wrappers | **Implemented** | `src/wrapper/compat.c`; `boot/profiles/gsi/overlay.cfg` (`wifi_feature=1`) |
-| `wifi.direct` in the v137-type image | **Needs the [builder patch](#builder-patch-for-the-parent)** | `tools/device/build_diagnostic_gsi_boot.py` |
-| `interface aidl apexservice` | Already in the source rc, but **the builder strips it. Needs the same patch** | `src/assets/claude-apexd.rc`, `patch_rc()` in the builder |
+| `wifi.direct` in the diagnostic image | **Implemented**, from [v138](#boot-images) | `tools/device/build_diagnostic_gsi_boot.py` |
+| `interface aidl apexservice` | **Implemented**, from v138. Older builders stripped it | `src/assets/claude-apexd.rc`, `patch_rc()` in the builder |
 | Bluetooth package (B4) | **Not implemented.** Recommendation: P2 option b, a real APEX in the GSI image | [below](#bluetooth-b4-recommended-change) |
 | New checks W10, W11, A1, A2, B8 | **Implemented** | `tools/diag_wifi_bt.sh` |
 
@@ -478,82 +478,27 @@ unchanged.
   `late-fs` would start the helper early, in the bootstrap namespace. Stock AOSP has the same exposure.
 - The patch does not explain the missing `/dev/claude-real-apexd` of the B1 rollback. No script in the repository removes it.
 
-### Builder patch, for the parent
+### Boot images
 
-`tools/device/` was outside this task's files, so this is not applied. `git apply --check` accepts it. A build from a patched
-temporary copy passed `bootimg verify`; compared with v137 the kernel is identical and only `init`, `claude-apex-setup.elf` and
-`claude-apexd-v114.rc` differ.
-
-```diff
---- a/tools/device/build_diagnostic_gsi_boot.py
-+++ b/tools/device/build_diagnostic_gsi_boot.py
-@@ -33,8 +33,9 @@
-    namespace for early boot.
- 
- The staged init rc (claude-apexd-v114.rc) is adjusted so `apexd-snapshotde`
--runs the real apexd (/dev/claude-real-apexd --snapshotde) and `apexd` no longer
--declares `interface aidl apexservice` (the real apexd registers it).
-+runs the real apexd (/dev/claude-real-apexd --snapshotde). `apexd` keeps
-+`interface aidl apexservice`, as in AOSP: apexd exits when idle and servicemanager
-+restarts it through that line. The helper then execs the real apexd directly.
- 
- Tested result (2026-12-30): GSI boots to sys.boot_completed=1 in ~22 s with
- HZOS Shell as HOME, all four Oculus framework jars visible, and a re-signed
-@@ -101,6 +102,14 @@
-   int bootstrap = (argc > 1 && argv[1] && strcmp(argv[1], "--bootstrap") == 0);
-   if (argc > 1 && argv[1] && strcmp(argv[1], "--snapshotde") == 0) return 0;
-   klog("entered main hzos apex helper", bootstrap ? 1 : 0, 0);
-+  /* On-demand restart after boot: the APEXes are mounted, only the binder service is needed. */
-+  char status[PROP_VALUE_MAX] = {0};
-+  __system_property_get("apexd.status", status);
-+  if (!bootstrap && (!strcmp(status, "activated") || !strcmp(status, "ready"))) {
-+    execl("/dev/claude-real-apexd", "apexd", (char*)NULL);
-+    klog("exec real apexd failed", errno, 0);
-+    return 1;
-+  }
-   if (!bootstrap) g_skip_compressed = 1;
-   setup_apexes();
-   mask_devicelock_feature();
-@@ -129,7 +138,15 @@
-     return bytes(b)
- 
- 
-+WIFI_FEATURE = r'"    <feature name=\"android.hardware.wifi\" />\n"'
-+WIFI_DIRECT_FEATURE = r'"    <feature name=\"android.hardware.wifi.direct\" />\n"'
-+
-+
- def patch_compat(text: str) -> str:
-+    if WIFI_DIRECT_FEATURE not in text:
-+        if text.count(WIFI_FEATURE) != 1:
-+            raise SystemExit("compat.c wifi feature line not found exactly once")
-+        text = text.replace(WIFI_FEATURE, WIFI_FEATURE + " " + WIFI_DIRECT_FEATURE, 1)
-     anchor = '''      fsync(out); close(out); chmod("dev/claude-apex-setup", 0755);
-       compat_note("dev/claude-apex-setup staged OK", access("dev/claude-apex-setup", X_OK));
-     } else compat_note("dev/claude-apex-setup open failed", errno);
-@@ -164,11 +181,10 @@
- def patch_rc(data: bytes) -> bytes:
-     old_snap = b"service apexd-snapshotde /system/bin/apexd --snapshotde"
-     new_snap = b"service apexd-snapshotde /dev/claude-real-apexd --snapshotde"
--    old_iface = b"service apexd /system/bin/apexd\n    interface aidl apexservice\n"
--    new_iface = b"service apexd /system/bin/apexd\n"
--    if data.count(old_snap) != 1 or data.count(old_iface) != 1:
-+    iface = b"service apexd /system/bin/apexd\n    interface aidl apexservice\n"
-+    if data.count(old_snap) != 1 or data.count(iface) != 1:
-         raise SystemExit("claude-apexd-v114.rc anchors not found exactly once")
--    return data.replace(old_snap, new_snap).replace(old_iface, new_iface)
-+    return data.replace(old_snap, new_snap)
- 
- 
- def main(argv=None) -> int:
-```
+`tools/device/build_diagnostic_gsi_boot.py` contains the change. A rebuild on 2026-12-31 gave
+`hzos-diagnostic-v138-radio.img` with SHA-256 `e3dc8e8de8e217b9473b72032075e42d8af5bbbe640b3a194c2c247d490a95c1`; its
+ramdisk has the `wifi.direct` feature and the `interface` line, and it passes `bootimg verify`. **v137 and
+`hzos-kernel-diagnostic-gsi.img` have neither.** Not booted yet.
 
 ```powershell
 python -u -X utf8 tools\device\build_diagnostic_gsi_boot.py --output artifacts\boot\hzos-diagnostic-v138-radio.img
 python -u -X utf8 tools\device\build_hzos_kernel_gsi_boot.py --template artifacts\boot\hzos-diagnostic-v138-radio.img --output artifacts\boot\hzos-kernel-diagnostic-v138-gsi.img
 ```
 
-After it is applied, item 3 of the list in [IMAGE_SURGERY.md](IMAGE_SURGERY.md#boot-image-requirement-roapexupdatable) needs a
-correction as well.
+### What the user can do today
+
+| Task | State |
+|---|---|
+| Turn Wi-Fi on, scan | Works on the headset (v137) |
+| Join Wi-Fi in hosted v71 Settings | **No.** The debug-signed app lacks the privileged network permissions, and `hzxr.sh` disables it while the controller service runs |
+| Join Wi-Fi in Android Settings | Untested. HZOS Shell opens it for `systemux://wifi` when v71 Settings is disabled. In XR the password keyboard may not appear: app windows have no input-method policy, so Android can show it on the flat display |
+| Join Wi-Fi over adb | Untested: `adb shell cmd wifi connect-network <ssid> wpa2 <password>` (or `wpa3`, `open`) |
+| Turn Bluetooth on or pair | **No.** `com.android.bluetooth` is not installed (B4). Needs the APEX below; no Settings page can change that |
 
 ### Bluetooth (B4): recommended change
 

@@ -11,7 +11,6 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.hardware.display.DisplayManager;
 import android.os.PowerManager;
-import android.os.UserHandle;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
@@ -120,16 +119,19 @@ public final class HzosNotificationListenerService extends NotificationListenerS
         int rank = Integer.MAX_VALUE;
         int importance = NotificationManagerImportance.DEFAULT;
         int visibility = notification.visibility;
+        String channelName = "";
         if (rankingMap != null && rankingMap.getRanking(sbn.getKey(), ranking)) {
             rank = ranking.getRank();
             importance = ranking.getImportance();
             int override = ranking.getLockscreenVisibilityOverride();
             if (override != Ranking.VISIBILITY_NO_OVERRIDE) visibility = override;
+            // getNotificationChannels() is only open to listeners with a companion device.
+            NotificationChannel channel = ranking.getChannel();
+            if (channel != null && channel.getName() != null) channelName = channel.getName().toString();
         }
         String packageName = sbn.getPackageName();
         String appName = applicationName(packageName);
         String channelId = notification.getChannelId();
-        String channelName = channelName(packageName, sbn.getUser(), channelId);
         return NotificationEntry.create(sbn.getKey(), packageName, appName,
                 channelId == null ? "" : channelId, channelName, sbn.getGroupKey(), notification,
                 sbn.getPostTime(), rank, importance, visibility, redactPrivateContent());
@@ -146,23 +148,6 @@ public final class HzosNotificationListenerService extends NotificationListenerS
         }
     }
 
-    private String channelName(String packageName, UserHandle user, String channelId) {
-        if (channelId == null || channelId.isEmpty()) return "";
-        try {
-            List<NotificationChannel> channels = getNotificationChannels(packageName, user);
-            if (channels == null) return "";
-            for (NotificationChannel channel : channels) {
-                if (channelId.equals(channel.getId())) {
-                    CharSequence name = channel.getName();
-                    return name == null ? "" : name.toString();
-                }
-            }
-            return "";
-        } catch (RuntimeException error) {
-            return "";
-        }
-    }
-
     private boolean redactPrivateContent() {
         KeyguardManager keyguard = getSystemService(KeyguardManager.class);
         PowerManager power = getSystemService(PowerManager.class);
@@ -170,7 +155,9 @@ public final class HzosNotificationListenerService extends NotificationListenerS
         Display display = displays == null ? null : displays.getDisplay(Display.DEFAULT_DISPLAY);
         boolean dozing = display != null && (display.getState() == Display.STATE_DOZE
                 || display.getState() == Display.STATE_DOZE_SUSPEND);
-        return (keyguard != null && (keyguard.isDeviceLocked() || keyguard.isKeyguardLocked()))
+        // An insecure swipe keyguard protects nothing, and nobody can dismiss it from inside XR.
+        return (keyguard != null && (keyguard.isDeviceLocked()
+                || (keyguard.isKeyguardSecure() && keyguard.isKeyguardLocked())))
                 || dozing || (power != null && !power.isInteractive());
     }
 

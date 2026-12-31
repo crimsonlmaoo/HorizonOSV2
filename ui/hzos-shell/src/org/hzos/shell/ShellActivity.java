@@ -16,6 +16,7 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -126,6 +127,8 @@ public class ShellActivity extends Activity implements PanelSession.Listener, No
     private boolean notificationsOpen;
     /** One-shot: the dock's XR pill wants FlatXr started in shell mode rather than world test-card mode. */
     private boolean launchXrShell;
+    private int lastDockLayerWidth = -1;
+    private int lastDockLayerHeight = -1;
     private Runnable anytimeFrameTimeout;
 
     private final Runnable startLibrary = () -> startLibrary("");
@@ -266,6 +269,45 @@ public class ShellActivity extends Activity implements PanelSession.Listener, No
         host.runOnUiThread(() -> host.handleXrPointer(intent));
     }
 
+    /** Routes controller thumbstick input to the v71 layer currently under the XR cursor. */
+    static void dispatchXrScroll(Intent intent) {
+        ShellActivity host = activeXrHost == null ? null : activeXrHost.get();
+        if (host == null || !host.xrHost) return;
+        int widget = intent.getIntExtra("widget", 0);
+        float x = intent.getFloatExtra("x", 0f);
+        float y = intent.getFloatExtra("y", 0f);
+        host.runOnUiThread(() -> {
+            if (host.notificationsOpen) {
+                for (Pane pane : host.panes) {
+                    if (pane.notifications != null) pane.notifications.scroll(x, y);
+                }
+                return;
+            }
+            PanelSession session = host.xrPanelForWidget(widget);
+            if (session != null && session.isVisible()) session.scroll(x, y);
+        });
+    }
+
+    /** Sends a controller B/Y press to the v71 layer currently under the XR cursor. */
+    static void dispatchXrBack(Intent intent) {
+        ShellActivity host = activeXrHost == null ? null : activeXrHost.get();
+        if (host == null || !host.xrHost) return;
+        int widget = intent.getIntExtra("widget", 0);
+        host.runOnUiThread(() -> {
+            if (host.notificationsOpen) {
+                host.closeNotifications();
+                return;
+            }
+            PanelSession session = host.xrPanelForWidget(widget);
+            if (session != null && session.isVisible()) session.pressBack();
+        });
+    }
+
+    private PanelSession xrPanelForWidget(int widget) {
+        if (widget == 1) return anytime;
+        return overlay != null ? overlay : library;
+    }
+
     private void handleXrPointer(Intent intent) {
         int action = intent.getIntExtra("action", -1);
         int x = intent.getIntExtra("x", 0);
@@ -352,7 +394,24 @@ public class ShellActivity extends Activity implements PanelSession.Listener, No
         render();
     }
 
+    /** Keeps the native XR crop in step with Anytime's density-scaled Android layerResize dimensions. */
+    private void publishDockLayerSize() {
+        if (!xrHost) return;
+        int width = anytime == null ? 0 : anytime.mainLayerWidth();
+        int height = anytime == null ? 0 : anytime.mainLayerHeight();
+        if (width == lastDockLayerWidth && height == lastDockLayerHeight) return;
+        lastDockLayerWidth = width;
+        lastDockLayerHeight = height;
+        Intent update = new Intent("com.hzos.flatxr.action.DOCK_RESIZE");
+        update.setComponent(new ComponentName(FLAT_XR_PACKAGE, "com.hzos.flatxr.WindowCommandReceiver"));
+        update.putExtra("width", width);
+        update.putExtra("height", height);
+        sendBroadcast(update);
+        Log.i(TAG, "XR dock layer size=" + width + "x" + height);
+    }
+
     private void openLibrary(String uri) {
+        closeNotifications();
         closeOverlay();
         if (library == null) {
             startLibrary(uri);
@@ -368,6 +427,9 @@ public class ShellActivity extends Activity implements PanelSession.Listener, No
             openLibrary(uri);
             return;
         }
+        closeNotifications();
+        // hzxr.sh disables v71 Settings while the v2.10 controller service runs (their Binder calls collide).
+        if (panel == V71Panel.SETTINGS && !isInstalled(panel) && start(androidSettings(uri))) return;
         if (overlay != null && overlay.panel == panel) {
             if (!uri.isEmpty()) overlay.send(PanelWire.deepLink(getPackageName(), uri));
             return;
@@ -378,6 +440,14 @@ public class ShellActivity extends Activity implements PanelSession.Listener, No
         session.start();
         updateForeground();
         render();
+    }
+
+    /** The GSI's own Settings page for a v71 settings path; unlike v71's it may change Wi-Fi and Bluetooth. */
+    private static Intent androidSettings(String uri) {
+        if (uri.startsWith("/wifi")) return new Intent(Settings.ACTION_WIFI_SETTINGS);
+        if (uri.startsWith("/bluetooth")) return new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
+        if (uri.startsWith("/time")) return new Intent(Settings.ACTION_DATE_SETTINGS);
+        return new Intent(Settings.ACTION_SETTINGS);
     }
 
     private void closeOverlay() {
@@ -399,6 +469,7 @@ public class ShellActivity extends Activity implements PanelSession.Listener, No
 
     @Override public void onPanelFrame(PanelSession session) {
         if (session == anytime) {
+            publishDockLayerSize();
             if (session.isVisible()) {
                 if (anytimeFrameTimeout != null) handler.removeCallbacks(anytimeFrameTimeout);
                 anytimeFrameTimeout = null;
@@ -444,6 +515,7 @@ public class ShellActivity extends Activity implements PanelSession.Listener, No
             }
         }
         updateForeground();
+        publishDockLayerSize();
         render();
     }
 
@@ -681,7 +753,8 @@ public class ShellActivity extends Activity implements PanelSession.Listener, No
         pane.notice.setVisibility(View.GONE);
         FrameLayout.LayoutParams notice = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        notice.topMargin = Math.max(0, panelBounds.top - dp(64));
+        // The XR client only composites the panel and dock areas, so above the panel it would be cut off.
+        notice.topMargin = xrHost ? panelBounds.top + dp(16) : Math.max(0, panelBounds.top - dp(64));
         pane.frame.addView(pane.notice, notice);
 
         pane.notifications = new NotificationSurface(this, new NotificationSurface.Actions() {
@@ -824,6 +897,7 @@ public class ShellActivity extends Activity implements PanelSession.Listener, No
     }
 
     private void closeNotifications() {
+        if (!notificationsOpen) return;
         notificationsOpen = false;
         renderNotifications();
     }
@@ -841,7 +915,7 @@ public class ShellActivity extends Activity implements PanelSession.Listener, No
                 pane.notificationShortcut.setContentDescription(entries.size() + " notifications");
             }
             if (pane.notifications != null) {
-                pane.notifications.setNotifications(entries, accessGranted, connected);
+                if (notificationsOpen) pane.notifications.setNotifications(entries, accessGranted, connected);
                 pane.notifications.show(notificationsOpen);
             }
         }
@@ -867,8 +941,11 @@ public class ShellActivity extends Activity implements PanelSession.Listener, No
     private void openNotification(NotificationEntry entry) {
         if (entry.contentIntent == null) return;
         closeNotifications();
+        if (openInXrWindow(entry.contentIntent)) return;
         try {
             entry.contentIntent.send(this, 0, null, null, handler, null, notificationActivityOptions());
+            // Android only applies FLAG_AUTO_CANCEL to clicks in its own status bar.
+            if (entry.autoCancel) NotificationStore.dismiss(entry.key);
         } catch (PendingIntent.CanceledException | RuntimeException error) {
             Log.w(TAG, "could not open notification from " + entry.packageName, error);
             showNotice("That notification can no longer be opened.");
@@ -877,6 +954,7 @@ public class ShellActivity extends Activity implements PanelSession.Listener, No
 
     private void runNotificationAction(NotificationEntry.Action action) {
         closeNotifications();
+        if (openInXrWindow(action.pendingIntent)) return;
         try {
             action.pendingIntent.send(this, 0, null, null, handler, null, notificationActivityOptions());
         } catch (PendingIntent.CanceledException | RuntimeException error) {
@@ -885,9 +963,27 @@ public class ShellActivity extends Activity implements PanelSession.Listener, No
         }
     }
 
+    /**
+     * An activity started on the XR shell's display would cover the panel and dock, with no way back because
+     * gaze touches only reach HZOS Shell. The XR window manager takes intents, not PendingIntents, so open
+     * the app itself in its own window instead of the notification's exact page.
+     */
+    private boolean openInXrWindow(PendingIntent target) {
+        if (!xrHost || (Build.VERSION.SDK_INT >= 31 && !target.isActivity())) return false;
+        String packageName = target.getCreatorPackage();
+        if (packageName == null || !openPackages(packageName)) {
+            showNotice("That notification has no app window to open in XR.");
+        }
+        return true;
+    }
+
     private android.os.Bundle notificationActivityOptions() {
         ActivityOptions options = ActivityOptions.makeBasic();
-        if (xrHost) options.setLaunchDisplayId(getWindowManager().getDefaultDisplay().getDisplayId());
+        // Without this Android 14 blocks the launch when the posting app is in the background.
+        if (Build.VERSION.SDK_INT >= 34) {
+            options.setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+        }
         return options.toBundle();
     }
 
