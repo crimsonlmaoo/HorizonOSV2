@@ -5,6 +5,11 @@
     <!-- XR shell mode creates a trusted public VirtualDisplay so org.hzos.shell can be launched onto it;
          signature permission, granted because this APK is signed with the platform key. -->
     <uses-permission android:name="android.permission.ADD_TRUSTED_DISPLAY" />
+    <!-- Window manager: inject gaze touches into app windows (input command) and close apps on request. -->
+    <uses-permission android:name="android.permission.INJECT_EVENTS" />
+    <uses-permission android:name="android.permission.FORCE_STOP_PACKAGES" />
+    <!-- Enable the global Volume Down key-filter accessibility service from inside the app. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <!-- Oculus MemoryBrokerService only hands out the HEAD/HAND_TRACKER shared-memory regions to callers that
          hold the runtime/background tracking permissions (the runtime service itself requests all of these).
          HzosXrPermissions.apk declares them as signature permissions and this APK uses the same platform key. -->
@@ -21,6 +26,15 @@
         <package android:name="com.oculus.systemdriver" />
         <!-- HZOS XR shell mode launches org.hzos.shell/.XrShellActivity on its VirtualDisplay. -->
         <package android:name="org.hzos.shell" />
+        <!-- Window manager resolves launcher and Quest VR apps launched from HZOS Shell. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="com.oculus.intent.category.VR" />
+        </intent>
     </queries>
     <uses-feature android:name="android.hardware.vr.headtracking" android:required="false" />
     <application android:label="HZOS Flat XR" android:extractNativeLibs="false" android:debuggable="true">
@@ -41,5 +55,26 @@
                 <action android:name="com.hzos.flatxr.action.SHELL_KEY" />
             </intent-filter>
         </receiver>
+        <!-- Window manager requests from HZOS Shell (open app as its own XR window) and close controls. -->
+        <receiver android:name=".WindowCommandReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.hzos.flatxr.action.OPEN_WINDOW" />
+                <action android:name="com.hzos.flatxr.action.CLOSE_WINDOW" />
+                <action android:name="com.hzos.flatxr.action.CLOSE_ALL_WINDOWS" />
+            </intent-filter>
+        </receiver>
+        <!-- Global Volume Down key filter so clicks work even when an app window owns input focus. -->
+        <service
+            android:name=".XrKeyService"
+            android:exported="true"
+            android:label="HZOS XR key filter"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
     </application>
 </manifest>

@@ -7,8 +7,10 @@ flashed.
 
 > **TL;DR:** real Horizon OS v71 UI (Library, Navigator dock, Settings) is running inside a
 > standalone OpenXR shell on a Quest 2, with 6DoF head tracking, a gaze cursor, Volume Down
-> click/hold/double-tap, and movable floating XR windows. Next up: a real window manager
-> (separate app windows, close apps), controller tracking and hand tracking.
+> click/hold/double-tap, and a real XR window manager: apps open as separate movable XR windows
+> (own VirtualDisplay + title bar + close button), while the v71 shell panel and floating dock
+> stay independent. Next up: controller tracking, hand tracking, and the v71 settings /
+> notifications / home-environment / authentic account workstreams.
 
 ---
 
@@ -22,10 +24,11 @@ flashed.
 | Real v71 Library / Navigator dock / Settings panels | 🟢 Working | Real v71 APKs hosted as panel services (`docs/V71_SHELL_HOST.md`, `docs/V71_ANYTIME_BAR.md`) |
 | v2.10 OpenXR runtime + 6DoF head tracking | 🟢 Working | Session focused, live `head pose in LOCAL flags=0xf`; MemoryBroker fix in `docs/MEMORYBROKER_FIX.md` |
 | HZOS XR Shell (v71 panel + detached floating dock in XR) | 🟢 Working | Two independent world-locked, rounded, movable quads with title/handle strips and rounded corners (`docs/XR_SHELL.md`) |
-| Gaze cursor + Volume Down input | 🟢 Working | Head-ray dot on the aimed widget; tap = click, hold = press & hold / drag, double-tap = double click; hold on a title strip grabs/moves the widget in XR |
+| Gaze cursor + Volume Down input | 🟢 Working | Head-ray dot on the aimed widget; tap = click, hold = press & hold / drag, double-tap = double click; hold on a title strip grabs/moves the widget in XR; global Volume Down key filter (`XrKeyService`) works while an app window has focus |
 | Dock / Library XR launch integration | 🟢 Working | **HZOS XR** dock pill and Library `HZOS Flat XR` tile launch the XR client |
 | v71 system sounds | 🟢 Staged | 249 audio files staged and pushed (`docs/V71_SOUNDS.md`); audible check not exhaustively listened to |
-| Window manager (multi-window apps, close apps, dock/shell separate) | 🟠 Next | Currently an app launched from the XR shell opens on the XR display over the shell; separate app windows + close buttons are the next workstream |
+| Window manager (separate app windows, close button, dock/shell separate) | 🟢 Working | Apps launched from HZOS Shell open as their own movable XR windows (own VirtualDisplay + 1280x848 swapchain, FlatXr title bar with grip + X close, up to 4); gaze tap/hold/drag input goes to the app display; X close force-stops the app via `ActivityManager.forceStopPackage`; shell panel + dock stay separate (`docs/XR_SHELL.md`) |
+| Android Settings in an XR window | 🟢 Working | `android.settings.SETTINGS` launched through the window manager opens `SettingsHomepageActivity` on its own display/quad and closes cleanly (`docs/XR_SHELL.md`, `docs/SETTINGS_APP.md`) |
 | Touch controllers (6DoF controllers, buttons, pairing) | 🔴 Not working | Runtime reports `no controllers connected` and falls back to hand mode; no Touch controller poses/buttons reach the runtime |
 | Hand tracking | 🔴 Blocked | Hand prefs seeded, PAL endpoints published, MR service connected, but the runtime waits forever for the VROS hand-mode response; tracker engine stays `CREATED` with 0 fps (`docs/HAND_TRACKING_VROS.md`) |
 | Identity / attestation | 🟠 Planned | Authentic hardware-backed attestation and normal account sign-in only; no spoofing or bypass (`docs/IDENTITY.md`) |
@@ -51,10 +54,19 @@ Legend: 🟢 device-verified working · 🟠 in progress / partial / next · �
   holding Volume Down on their title strip and aiming with the head.
 - **Gaze + controls**: a stereo gaze dot is ray-cast from the headset onto the widgets.
   Volume Down clicks at the dot; holding keeps the press down (drag / long-press); two quick
-  presses are a double click. Volume Up is untouched.
+  presses are a double click. Volume Up is untouched. In shell mode an accessibility key filter
+  (`XrKeyService`) catches Volume Down globally, so clicks keep working even when an app window
+  has input focus.
 - **Input into HZOS Shell**: gaze-pointer events are injected into the active XR shell view
   hierarchy, so the real v71 Library/dock respond like touch input (verified by launching a v71
   panel activity from a tile).
+- **XR window manager**: when HZOS Shell runs in XR, app launches are broadcast to FlatXr
+  (`OPEN_WINDOW`) instead of covering the shell. Each app gets its own VirtualDisplay, swapchain
+  and movable XR quad with a FlatXr-drawn title bar (grip + circular X close), up to 4 at once.
+  Gaze clicks/holds on the app content are sent to that app's display (`input -d <id> tap` /
+  `motionevent`); tapping the X closes the window and force-stops the app. Verified end to end on
+  the headset: Library tile -> calculator in its own window -> tap -> hold/drag -> close ->
+  `quads=2`; AOSP Settings likewise opens in its own XR window.
 
 See the walkthrough in [docs/XR_SHELL.md](docs/XR_SHELL.md) and screenshots in
 [`evidence/`](evidence/).
@@ -65,7 +77,7 @@ See the walkthrough in [docs/XR_SHELL.md](docs/XR_SHELL.md) and screenshots in
 
 | Item | Status | Where it stands |
 |---|---|---|
-| **Window manager**: each app in its own XR window, close button, dock + shell stay independent | 🟠 Next | Apps launched from the shell currently start on the XR shell display on top of everything; the plan is separate windows with their own virtual displays, title bars and close controls |
+| **Window manager extras** | 🟠 Next | App windows can be moved and closed; resizing/rotation and an XR keyboard surface for app text input are not implemented yet (max 4 app windows) |
 | **Touch controllers** | 🔴 | Not paired / no controller tracking pipeline on the GSI yet; runtime falls back to hand mode when no controllers are connected |
 | **Hand tracking** | 🔴 | Software path investigated (see [docs/HAND_TRACKING_VROS.md](docs/HAND_TRACKING_VROS.md)); tracker engine never activates; missing VROS hand-mode response / PAL data provider |
 | **Exiting XR** | 🟠 | Force-stopping the XR client leaves the runtime's black presentation window until `hzxr.sh stop; hzxr.sh start` |
@@ -94,7 +106,7 @@ See the walkthrough in [docs/XR_SHELL.md](docs/XR_SHELL.md) and screenshots in
 |---|---|
 | `ui/hzos-shell/` | HZOS Shell Android app: hosts v71 panels (Library, Settings, Anytime dock), XR single-pane mode (`XrShellActivity`), gaze-pointer receiver |
 | `ui/hzos-anytime/`, `ui/hzos-panel-host/` | v71 Anytime dock / panel hosting helpers |
-| `xr/flatxr/` | OpenXR client (`FlatXrActivity`, `flatxr.cpp`) — test cards, world mode, and the HZOS XR Shell renderer |
+| `xr/flatxr/` | OpenXR client + XR window manager (`FlatXrActivity`, `flatxr.cpp`, `WindowCommandReceiver`, `XrKeyService`) — test cards, world mode, HZOS XR Shell renderer, separate movable app windows with title bars/close button, global Volume Down key filter |
 | `xr/shim/`, `xr/stage.py`, `xr/scripts/hzxr.sh` | v2.10 runtime staging, shims (focus/MemoryBroker/OS-ABI fixes), device-side XR control script |
 | `boot/`, `kernel/`, `device/`, `vendor/` | Boot image tooling/shim, kernel config, device/vendor trees |
 | `tracking/`, `identity/`, `horizon/` | Tracking/VROS bring-up notes & tools, identity, Horizon compat |

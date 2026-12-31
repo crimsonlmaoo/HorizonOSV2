@@ -418,11 +418,15 @@ def requested_permissions():
                    and not s.startswith(own) and " " not in s} - set(ALREADY_DECLARED_PERMISSIONS))
 
 
-def build_apk(manifest, output, dex=None, libs=()):
+def build_apk(manifest, output, dex=None, libs=(), res=None):
     unsigned = WORK / f"{output.stem}-unsigned.apk"
     unsigned.parent.mkdir(parents=True, exist_ok=True)
+    compiled = None
+    if res is not None:
+        compiled = WORK / f"{output.stem}-res.zip"
+        run(BUILD_TOOLS / "aapt2.exe", "compile", "--dir", res, "-o", compiled)
     run(BUILD_TOOLS / "aapt2.exe", "link", "-I", ANDROID_JAR, "--manifest", manifest, "--min-sdk-version", "29",
-        "--target-sdk-version", "34", "-o", unsigned)
+        "--target-sdk-version", "34", "-o", unsigned, *([compiled] if compiled else []))
     with zipfile.ZipFile(unsigned, "a") as archive:
         if dex:
             archive.write(dex, "classes.dex")
@@ -461,14 +465,16 @@ def build_apks():
     library = WORK / "libflatxr.so"
     compile_native([HERE / "flatxr/flatxr.cpp"], library, "-I", include, "-llog", "-lEGL", "-lGLESv3", "-landroid", "-ldl",
                    static_cxx=True)
-    dex = build_dex([HERE / "flatxr/FlatXrActivity.java", HERE / "flatxr/ShellKeyReceiver.java"], "flatxr")
+    dex = build_dex([HERE / "flatxr/FlatXrActivity.java", HERE / "flatxr/ShellKeyReceiver.java",
+                     HERE / "flatxr/WindowCommandReceiver.java", HERE / "flatxr/XrKeyService.java"], "flatxr")
     # The runtime's libopenxr_forwardloader.so loads the RuntimeIPC client with dlopen("libripcclient.oculus.so").
     # System apps find it in /system_ext/lib64, a data app's linker namespace does not, so bundle the same staged
     # file in FlatXr's own lib dir (its only non-public dependency is libbinder_ndk.so, which is public).
     ripcclient = STAGE / "system_ext/lib64/libripcclient.oculus.so"
     if not ripcclient.is_file():
         raise SystemExit("FlatXr needs the staged libripcclient.oculus.so: run the libs step before apks")
-    build_apk(HERE / "flatxr/AndroidManifest.xml", STAGE / "apks/FlatXr.apk", dex, [library, ripcclient])
+    build_apk(HERE / "flatxr/AndroidManifest.xml", STAGE / "apks/FlatXr.apk", dex, [library, ripcclient],
+              res=HERE / "flatxr/res")
 
 
 def build_tools():

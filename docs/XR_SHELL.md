@@ -1,7 +1,10 @@
 # HZOS XR Shell: movable v71 shell panel + detached floating dock in XR
 
 HZOS Shell and the real v71 Navigator dock / Library are rendered in **XR** (not as the
-flat 2D mirror) by `xr/flatxr` (`com.hzos.flatxr`, shell mode). The HZOS frame
+flat 2D mirror) by `xr/flatxr` (`com.hzos.flatxr`, shell mode). FlatXr is also the XR
+**window manager**: apps launched from HZOS Shell open as their own movable XR windows
+(own VirtualDisplay + own GL swapchain + FlatXr title bar with grip and X close button,
+up to 4 at once) while the shell panel and dock stay separate. The HZOS frame
 (`org.hzos.shell/.XrShellActivity`, 1920x1080) is presented as **two separate
 world-locked composition quads** with their own GL swapchains, rounded corners and
 FlatXr-drawn overlays, both movable in XR:
@@ -83,6 +86,168 @@ v2.10 VrRuntimeService compositor -> both eyes (stereo)
     outside black;
   - gaze dot: dark 17 px ring + 12 px core (white; blue when pressed/dragging).
 
+## XR window manager: separate movable app windows
+
+FlatXr (`com.hzos.flatxr`, shell mode) owns the XR window manager. The shell panel (widget 0),
+the dock (widget 1) and up to `kMaxApps = 4` app windows (widgets `2 + slot`) are independent
+world-locked quads; opening or closing an app never moves the shell or dock.
+
+### Open routing (HZOS Shell -> FlatXr)
+
+- `ShellActivity.start(Intent)` (`ui/hzos-shell/src/org/hzos/shell/ShellActivity.java`): when
+  the shell runs in XR (`xrHost` set, i.e. `XrShellActivity` on FlatXr's VirtualDisplay) and the
+  target is not FlatXr itself, it no longer calls `startActivity` on the shell display. It sends
+  an explicit broadcast `com.hzos.flatxr.action.OPEN_WINDOW` to
+  `com.hzos.flatxr/.WindowCommandReceiver` with extra `uri = intent.toUri(Intent.URI_INTENT_SCHEME)`
+  and logs `HzosShell: xr window manager: open <Intent>`. In non-XR mode `start()` is unchanged.
+- `WindowCommandReceiver` (manifest-registered, exported) forwards every command to
+  `FlatXrActivity.onWindowCommand(Intent)`:
+  - `OPEN_WINDOW` (`uri`) -> `Intent.parseUri(uri, URI_INTENT_SCHEME)` -> `openAppWindow(intent)`;
+  - `CLOSE_WINDOW` (`slot` int) -> `closeAppWindow(slot)`;
+  - `CLOSE_ALL_WINDOWS` -> `closeAllAppWindows()`.
+- `openAppWindow(Intent)` picks the first free slot, then creates for that slot:
+  `new SurfaceTexture(false)` (1280x800 buffer size `APP_WIDTH x APP_HEIGHT`), `new Surface(texture)`,
+  and `DisplayManager.createVirtualDisplay("HZOS app " + slot, 1280, 800, APP_DENSITY=200, surface,
+  PUBLIC | OWN_CONTENT_ONLY | VIRTUAL_DISPLAY_FLAG_TRUSTED)` (the trusted flag is `1 << 10`).
+  It calls `nativeAddAppWindow(slot, texture, displayId)` and launches the activity with
+  `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_MULTIPLE_TASK` + `ActivityOptions.makeBasic().setLaunchDisplayId(displayId)`.
+  Logs: `opening app window slot=N pkg=... display=D launch=...`, native `app window N placed at (...) size 1.05x0.70 m`,
+  `app window slot N active: display D, swapchain 1280x848, tex T`.
+- Manifest additions: `android.permission.INJECT_EVENTS`, `FORCE_STOP_PACKAGES`, `WRITE_SECURE_SETTINGS`
+  (all granted: FlatXr is platform-signed); queries for `org.hzos.shell`, MAIN/LAUNCHER and MAIN/VR
+  intents (the MAIN/LAUNCHER query is also what makes `resolveActivity` see `com.android.settings`).
+
+### Native app windows (`xr/flatxr/flatxr.cpp`)
+
+- Constants: `kMaxApps = 4`, `kWidgetCount = 2 + kMaxApps`, app content `kAppW=1280 x kAppH=800`,
+  `kAppTitleH=48`, frame `kAppFrameW=1280 x kAppFrameH=848`, `kAppWidthM=1.05` (height follows
+  aspect, ~0.70 m), `kAppCloseZonePx=52` (rightmost 52 px of the title bar is the close button).
+- `syncAppSlots()` runs on the render thread before hit testing: it consumes
+  `addPending`/`removePending` flags set by `nativeAddAppWindow`/`nativeRemoveAppWindow`, creates
+  the per-slot external texture + `createGlSwapchain(2 + i, kAppFrameW, kAppFrameH)` and marks
+  `widgets[2 + i].active`; removal releases the GL objects and deactivates the widget.
+- First window goes right of the shell panel: `app window 0 placed at (1.29, 0.02, -1.35)`; later
+  slots alternate left / cascade in `placeAppWindow`.
+- Rendering: `drawShell` calls `updateTexImage()` for the app's SurfaceTexture, then draws the
+  slot with `appProgram`: content from the external OES texture below the 48 px title bar; the
+  title bar is drawn by FlatXr with a grip pill and a circular X button (`uCloseHover` turns it
+  red while hovered, `uDragging` highlights dragging).
+- Each frame the shell loop appends every active widget as its own quad
+  (`quads[quadCount++]`, `q.pose = g.widgets[i].pose`, `q.subImage.swapchain = g.swapchain[i]`,
+  full `imageRect` offset 0, extent = widget size): 2 quads with only the shell, 3 with one app
+  window, etc. `frame N, shouldRender=1, xrEndFrame=0, quads=3`.
+- Gaze ray hit testing covers all active widgets; on an app window the press is routed to the
+  close button (`close button on app window slot=N` -> `FlatXrActivity.onCloseAppWindow(slot)`),
+  the title bar (drag: `grab app window` / `updateDrag` / `drop app window`), or app content.
+- `debug.hzos.xr.app_cursor=slot,u,v` pins the gaze dot at UV (0..1) of app window `slot`'s
+  1280x848 frame for tests (set on the title bar's right edge, e.g. `0,0.976,0.028`, to hit the X).
+
+### Input into app windows
+
+`onAppPointer(slot, action, x, y, downTime, eventTime)` (JNI `"(IIIIJJ)V"`) receives gaze pointer
+events for app content (coordinates in the 1280x800 app display, title bar excluded):
+- press shorter than `APP_HOLD_MS` (180 ms) = **tap**: one `/system/bin/input -d <displayId> tap x y`;
+- held >= 180 ms or moved = **hold / drag**: `input -d <displayId> motionevent DOWN x y`, then
+  `MOVE x y` while aiming, then `UP x y` on release.
+Input runs on a single-thread executor (`execInput`), skipping `MOVE` in the log; logs are
+`app pointer slot=0 action=0 x=640 y=461` and `app input tap 640 461 display=47 rc=0` or
+`app input motionevent DOWN 640 461 display=47 rc=0`. `/system/bin/input` works from FlatXr's app
+uid; the `-d <displayId>` option targets the app's own VirtualDisplay.
+
+### Close and force-stop
+
+Pressing Volume Down on the app window's X logs `close button on app window slot=0` ->
+`close button clicked on app window slot=0` -> `closeAppWindow(slot)`: `nativeRemoveAppWindow`,
+release VirtualDisplay/surface/texture, then `forceStopApp(pkg)` so the app process really dies
+(not just its window).
+
+`forceStopApp` uses **reflection on `ActivityManager`**, in this order:
+1. `ActivityManager.class.getMethod("forceStopPackage", String.class).invoke(am, pkg)` — works
+   because the manifest requests `FORCE_STOP_PACKAGES` and FlatXr is platform-signed
+   (`granted=true`). Log: `force-stop <pkg> via ActivityManager.forceStopPackage`.
+2. `forceStopPackageAsUser(String, int)` fallback with literal `0` (`UserHandle.myUserId()` is a
+   hidden API and does not compile against the public SDK stubs).
+3. Last resort `ProcessBuilder("/system/bin/cmd", "activity", "force-stop", pkg)`.
+
+Why not the command line: `/system/bin/am` is a shell script that needs a shell `PATH` and fails
+with `rc=255` from an app uid; `/system/bin/cmd activity` is native but the activity service
+rejects app-uid callers — it returned `rc=255` with **no output** for `force-stop`, `--user 0`,
+`-k` and even `get-current-user`, while `/system/bin/cmd package list packages` works
+(`rc=0`). So an app cannot close other apps through `am`/`cmd activity`; the platform-signed
+ActivityManager call is the supported path here.
+
+### Global Volume Down key filter (`XrKeyService`)
+
+With an app window focused on its own display, the shell activity no longer receives hardware
+keys, so the focused-activity `dispatchKeyEvent` path is not enough. FlatXr registers
+`com.hzos.flatxr.XrKeyService`, a minimal `AccessibilityService`:
+- manifest: `<service android:name=".XrKeyService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">`
+  with `<action android:name="android.accessibilityservice.AccessibilityService"/>` and
+  `<meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_service_config"/>`;
+- `res/xml/accessibility_service_config.xml`: `android:accessibilityFlags="flagRequestFilterKeyEvents"`,
+  `android:canRequestFilterKeyEvents="true"`, `typeWindowStateChanged`, `feedbackGeneric`;
+- `onServiceConnected()` logs the service info (flags `0x20` = `FLAG_REQUEST_FILTER_KEY_EVENTS`,
+  capabilities `0x8` = `CAPABILITY_CAN_FILTER_KEY_EVENTS`, events) and re-sets
+  `FLAG_REQUEST_FILTER_KEY_EVENTS` via `setServiceInfo(info)`;
+- `onKeyEvent(KeyEvent)` handles only `KEYCODE_VOLUME_DOWN` (logs `volume down action=0/1 repeat=0`),
+  forwards press/release to `FlatXrActivity.onShellVolumeKey(boolean)` -> `nativeShellKeyDown/Up`,
+  and returns `true` (consumed). Other keys pass through.
+- FlatXr enables it itself with `WRITE_SECURE_SETTINGS`:
+  `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES = com.hzos.flatxr/com.hzos.flatxr.XrKeyService`,
+  `ACCESSIBILITY_ENABLED = 1`, then `AccessibilityManager` binds it. Check on device with
+  `settings get secure enabled_accessibility_services` and `dumpsys package com.hzos.flatxr`
+  (`WRITE_SECURE_SETTINGS: granted=true`).
+- Test with **real evdev** key events on `/dev/input/event0` (`qpnp_pon`, `KEY_VOLUMEDOWN` = 114):
+  `sendevent /dev/input/event0 1 114 1; sendevent /dev/input/event0 0 0 0` for press and `... 1 114 0; ... 0 0 0`
+  for release. The `input keyevent` tool injects above the accessibility filter and is **not**
+  seen by `XrKeyService`; those injected events still show up in `dumpsys input` with
+  `source=KEYBOARD`, `policyFlags=0x6b000000` (INJECTED|TRUSTED|...|PASS_TO_USER) and can reach
+  the focused shell activity (`volume down pressed (shell focused)`).
+
+### Device verification (Quest 2 1WMHHB66CG1417, one-shot DSU GSI + `hzxr.sh start`)
+
+`test_window_manager.sh` on device, final APK:
+- T1 `am broadcast -n com.hzos.flatxr/.WindowCommandReceiver -a com.hzos.flatxr.action.OPEN_WINDOW
+  --es uri "intent:#Intent;component=org.hzos.apps.calculator/org.hzos.testapps.DemoActivity;end"`
+  -> `opening app window slot=0 pkg=org.hzos.apps.calculator display=47`,
+  `app window 0 placed at (1.29, 0.02, -1.35) size 1.05x0.70 m`,
+  `app window slot 0 active: display 47, swapchain 1280x848, tex 8`, `quads=3`, calculator pid alive.
+- T2 short hardware Volume Down on app content (`debug.hzos.xr.app_cursor=0,0.5,0.6`) ->
+  `XrKeyService: volume down action=0` / `FlatXr: volume down pressed` ->
+  `app pointer slot=0 action=0 x=640 y=461` / `action=1` -> `app input tap 640 461 display=47 rc=0`.
+- T3 hold ~0.5 s -> `app input motionevent DOWN 640 461 display=47 rc=0` then
+  `app input motionevent UP 640 461 display=47 rc=0`.
+- T4 close button (`debug.hzos.xr.app_cursor=0,0.976,0.028`) -> `close button on app window slot=0` ->
+  `closing app window slot=0 pkg=org.hzos.apps.calculator display=47` ->
+  `force-stop org.hzos.apps.calculator via ActivityManager.forceStopPackage`; calculator pid empty,
+  `quads=2`.
+- T5 click the HZOS Calculator tile in the v71 Library (gaze `0.758,0.666` -> `x=1455 y=719`) ->
+  `HzosShell: xr pointer action=0/1`, `HzosShell: xr window manager: open Intent { ... pkg=org.hzos.apps.calculator ... }`,
+  `FlatXr: opening app window slot=0 pkg=org.hzos.apps.calculator display=48`, `app window slot 0 active`,
+  `quads=3`, calculator pid present. Final activity dump: `XrShellActivity` on the shell display,
+  calculator on its own display, `FlatXrActivity` on display 0.
+- Android Settings in an XR window: `OPEN_WINDOW` with `uri="intent:#Intent;action=android.settings.SETTINGS;end"`
+  -> `opening app window slot=0 pkg=com.android.settings display=54`, `START u0 {act=android.settings.SETTINGS ...
+  cmp=com.android.settings/.homepage.SettingsHomepageActivity}` from uid 10186, `quads=3`;
+  `CLOSE_ALL_WINDOWS` -> `closing app window slot=0 pkg=com.android.settings display=54` ->
+  `force-stop com.android.settings via ActivityManager.forceStopPackage`, pid empty, `quads=2`.
+
+### Rebuild / device caveats
+
+- `xr/stage.py` `build_apk(..., res=...)` compiles `xr/flatxr/res` with `aapt2 compile` and passes
+  the zip to `aapt2 link`; FlatXr dex sources are `FlatXrActivity`, `ShellKeyReceiver`,
+  `WindowCommandReceiver`, `XrKeyService`.
+- Reinstall **both** APKs after rebuilding: `artifacts/xr/stage/apks/FlatXr.apk` and
+  `ui/hzos-shell/build/hzos-shell-debug.apk`. An older installed HZOS Shell without the
+  `OPEN_WINDOW` string silently starts apps over the shell on the XR display; verify the installed
+  base.apk dex contains `OPEN_WINDOW` / `xr window manager` (one `/data/local/tmp/hzos-shell-debug.apk`
+  copy was once all zero bytes — always push fresh and check the size).
+- `am force-stop com.hzos.flatxr` does not clear `pidof com.hzos.flatxr`: the enabled
+  accessibility service causes the system to rebind `XrKeyService` and respawn the process
+  (without `FlatXrActivity`). Tests/launch scripts must always `am start -n
+  com.hzos.flatxr/.FlatXrActivity --ez shell true` and wait for the native
+  `shell GL renderer ready` log instead of checking `pidof`.
+
 ## Gaze dot, Volume Down controls, movable widgets
 
 - **Gaze dot**: every frame `xrLocateSpace(headSpace, view, predictedDisplayTime)` ->
@@ -90,9 +255,14 @@ v2.10 VrRuntimeService compositor -> both eyes (stereo)
   quaternion (panel yaw-only, dock yaw * pitch). Nearest hit gives widget UV -> full-frame
   pixel -> dot position (full-frame UV uniform). True stereo cursor on the aimed widget;
   hidden when the ray misses both.
-- **Volume Down** (focused XR display delivers keys to `XrShellActivity.dispatchKeyEvent`,
-  which consumes `KEYCODE_VOLUME_DOWN` and broadcasts `com.hzos.flatxr.action.SHELL_KEY`
-  to `ShellKeyReceiver` -> `FlatXrActivity` -> `nativeShellKeyDown/Up`):
+- **Volume Down** (two entry paths, both ending in `FlatXrActivity.onShellVolumeKey` ->
+  `nativeShellKeyDown/Up`, logged as `FlatXr: volume down pressed` / `volume down released`):
+  normally the global `XrKeyService` accessibility key filter catches it in every XR focus state
+  (see the window-manager section above — this is what makes clicks work while an app window is
+  focused); when the shell activity itself has focus, the focused XR display delivers keys to
+  `XrShellActivity.dispatchKeyEvent` (logs `xr volume down pressed/released`), which consumes
+  `KEYCODE_VOLUME_DOWN` and broadcasts `com.hzos.flatxr.action.SHELL_KEY` to `ShellKeyReceiver`.
+  Pointer actions:
   - short press = **click** (touch DOWN + UP; same-frame DOWN/UP still emits both);
   - hold = **press and hold** (DOWN until release; gaze movement sends ACTION_MOVE drag;
     long press works);
@@ -176,6 +346,10 @@ Known limits: movement slides a widget in its own plane (no rotation/depth grab 
 the title strips are FlatXr overlays (not part of the Android content); each launch
 leaves the previous `XrShellActivity` task in the background; exiting FlatXr still
 leaves the runtime's black presentation window until `hzxr.sh stop; hzxr.sh start`.
+App windows (up to 4) can be moved by their title bar and closed with the X button, but
+cannot be resized or rotated yet; app content input is gaze-pointer `input tap`/`motionevent`
+(there is no text keyboard surface for them yet); closing an app window force-stops that
+package on the device.
 Controller tracking is not working yet: the runtime logs "no controllers connected" and
 falls back to hand mode (which also times out); only a stub `Quest 2 Touch (stick-free)`
 virtual input device is present — no Touch controller poses/buttons reach the runtime.

@@ -107,15 +107,20 @@ class DockGeometryHarness {
         self.assertIn("if (fabsf(forwardY) < 0.65f) {", client)
         self.assertIn("initWidgetDefaults(g.widgets)", client)
         self.assertIn("XR shell anchored: panel pos=", client)
-        self.assertIn("quads[i].pose = g.widgets[i].pose;", client)
+        self.assertIn("q.pose = g.widgets[i].pose;", client)
         # One swapchain per widget (full imageRect: the runtime ignores imageRect.offset).
         self.assertIn("createGlSwapchain(0, kPanelFrameW, kPanelFrameH)", client)
         self.assertIn("createGlSwapchain(1, kDockFrameW, kDockFrameH)", client)
-        self.assertIn("quads[i].subImage.swapchain = g.swapchain[i];", client)
-        self.assertIn("quads[i].subImage.imageRect.offset = {0, 0};", client)
-        self.assertIn("XrSwapchain swapchain[2];", client)
-        self.assertIn("quadCount = 2;", client)
-        self.assertIn("Widget widgets[2]", client)
+        self.assertIn("q.subImage.swapchain = g.swapchain[i];", client)
+        self.assertIn("q.subImage.imageRect.offset = {0, 0};", client)
+        self.assertIn("constexpr int kMaxApps = 4;", client)
+        self.assertIn("constexpr int kWidgetCount = 2 + kMaxApps;", client)
+        self.assertIn("XrSwapchain swapchain[kWidgetCount];", client)
+        self.assertIn("Widget widgets[kWidgetCount]", client)
+        # Shell loop builds one quad per active widget: slot 0 panel, slot 1 dock, slot 2+i app windows.
+        self.assertIn("quadCount = 0;", client)
+        self.assertIn("if (!g.widgets[i].active) continue;", client)
+        self.assertIn("XrCompositionLayerQuad& q = quads[quadCount++];", client)
         # Rounded corners, cropped source rect and the detached, tilted, floating dock (v71 remake reference).
         self.assertIn("uniform vec4 uSrcRect;", client)
         self.assertIn("uniform float uCornerRadius;", client)
@@ -178,6 +183,97 @@ class DockGeometryHarness {
         self.assertIn("boxMask(px, vec4(313.0, 49.0, 1606.0, 93.0))", client)
         self.assertIn("boxMask(px, vec4(0.0, 883.0, 1920.0, 927.0))", client)
         self.assertIn("float pill = roundedBox(px, vec2(960.0, 905.0), vec2(72.0, 13.0), 13.0);", client)
+
+    def test_xr_window_manager_app_windows_close_and_global_key_filter(self):
+        src = SHELL / "src" / "org" / "hzos" / "shell"
+        root = SHELL.parents[1]
+        flatxr = root / "xr" / "flatxr"
+        shell = (src / "ShellActivity.java").read_text(encoding="utf-8")
+        host = (flatxr / "FlatXrActivity.java").read_text(encoding="utf-8")
+        command = (flatxr / "WindowCommandReceiver.java").read_text(encoding="utf-8")
+        key_service = (flatxr / "XrKeyService.java").read_text(encoding="utf-8")
+        manifest = (flatxr / "AndroidManifest.xml").read_text(encoding="utf-8")
+        key_config = (flatxr / "res" / "xml" / "accessibility_service_config.xml").read_text(encoding="utf-8")
+        client = (flatxr / "flatxr.cpp").read_text(encoding="utf-8")
+        stage = (root / "xr" / "stage.py").read_text(encoding="utf-8")
+
+        # HZOS Shell in xrHost routes app launches to FlatXr instead of covering the XR shell display.
+        self.assertIn("if (xrHost && !flatXr) {", shell)
+        self.assertIn('new Intent("com.hzos.flatxr.action.OPEN_WINDOW")', shell)
+        self.assertIn('new ComponentName(FLAT_XR_PACKAGE, "com.hzos.flatxr.WindowCommandReceiver")', shell)
+        self.assertIn('request.putExtra("uri", intent.toUri(Intent.URI_INTENT_SCHEME))', shell)
+        self.assertIn('Log.i(TAG, "xr window manager: open " + intent)', shell)
+
+        # FlatXr receiver/service and manifest wiring.
+        self.assertIn("FlatXrActivity.onWindowCommand(intent)", command)
+        self.assertIn('android:name=".WindowCommandReceiver"', manifest)
+        for action in ("OPEN_WINDOW", "CLOSE_WINDOW", "CLOSE_ALL_WINDOWS"):
+            self.assertIn("com.hzos.flatxr.action." + action, manifest)
+            self.assertIn("com.hzos.flatxr.action." + action, host)
+        self.assertIn("android.permission.INJECT_EVENTS", manifest)
+        self.assertIn("android.permission.FORCE_STOP_PACKAGES", manifest)
+        self.assertIn("android.permission.WRITE_SECURE_SETTINGS", manifest)
+        self.assertIn('android:name=".XrKeyService"', manifest)
+        self.assertIn("android.permission.BIND_ACCESSIBILITY_SERVICE", manifest)
+        self.assertIn('android:resource="@xml/accessibility_service_config"', manifest)
+
+        # Each opened app: own SurfaceTexture + trusted VirtualDisplay + swapchain, launched on that display.
+        self.assertIn('Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)', host)
+        self.assertIn("private void openAppWindow(Intent launch)", host)
+        self.assertIn("private void closeAppWindow(int slot)", host)
+        self.assertIn('createVirtualDisplay("HZOS app " + slot', host)
+        self.assertIn("DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY", host)
+        self.assertIn("| VIRTUAL_DISPLAY_FLAG_TRUSTED", host)
+        self.assertIn("options.setLaunchDisplayId(w.displayId)", host)
+        self.assertIn("nativeAddAppWindow(slot, w.texture, w.displayId)", host)
+        self.assertIn("nativeRemoveAppWindow", host)
+        self.assertIn("w.texture.release()", host)
+        self.assertIn("w.surface.release()", host)
+        self.assertIn("w.display.release()", host)
+        # App content input: short press -> input tap; hold/drag -> input motionevent DOWN/MOVE/UP on -d display.
+        self.assertIn("APP_HOLD_MS", host)
+        self.assertIn("private void onAppPointer(int slot, int action, int x, int y, long downTime, long eventTime)", host)
+        self.assertIn('execInput(w, "tap", String.valueOf(x), String.valueOf(y));', host)
+        self.assertIn('execInput(w, "motionevent", "DOWN"', host)
+        self.assertIn("private void execInput(final AppWindow w, final String... args)", host)
+        self.assertIn('cmd.add("/system/bin/input");', host)
+        self.assertIn('cmd.add("-d");', host)
+        # Close: real force-stop. /system/bin/cmd activity rejects app uids (exit 255 even for get-current-user),
+        # so the platform-signed app calls ActivityManager.forceStopPackage via reflection (FORCE_STOP_PACKAGES).
+        self.assertIn('ActivityManager.class.getMethod("forceStopPackage", String.class)', host)
+        self.assertIn("method.invoke(am, pkg);", host)
+        self.assertIn('"forceStopPackageAsUser", String.class, int.class', host)
+        self.assertIn("method.invoke(am, pkg, 0);", host)
+        self.assertIn('Log.i(TAG, "force-stop " + pkg + " via ActivityManager.forceStopPackage")', host)
+        self.assertIn('new ProcessBuilder("/system/bin/cmd", "activity", "force-stop", pkg)', host)
+        # Global Volume Down key filter accessibility service (works when an app window owns input focus).
+        self.assertIn("extends AccessibilityService", key_service)
+        self.assertIn("FLAG_REQUEST_FILTER_KEY_EVENTS", key_service)
+        self.assertIn("protected boolean onKeyEvent(KeyEvent event)", key_service)
+        self.assertIn("KEYCODE_VOLUME_DOWN", key_service)
+        self.assertIn("FlatXrActivity.onShellVolumeKey(true)", key_service)
+        self.assertIn("FlatXrActivity.onShellVolumeKey(false)", key_service)
+        self.assertIn('android:accessibilityFlags="flagRequestFilterKeyEvents"', key_config)
+        self.assertIn('android:canRequestFilterKeyEvents="true"', key_config)
+        self.assertIn("setServiceInfo(info)", key_service)
+        # Native app-window widgets: slot 2+i, own swapchain (48 px title bar + 1280x800 content), title bar with
+        # grip + X close button, hover/drag, drag-to-move, close hit test, gaze pointer routing and debug cursor.
+        self.assertIn("nativeAddAppWindow", client)
+        self.assertIn("nativeRemoveAppWindow", client)
+        self.assertIn("syncAppSlots", client)
+        self.assertIn("appProgram", client)
+        self.assertIn("uniform float uCloseHover;", client)
+        self.assertIn("kAppW = 1280, kAppH = 800, kAppTitleH = 48", client)
+        self.assertIn("kAppCloseZonePx", client)
+        self.assertIn("app pointer slot=", client)
+        self.assertIn("close button on app window slot=", client)
+        self.assertIn("debug.hzos.xr.app_cursor", client)
+        self.assertIn("createGlSwapchain(2 + i, kAppFrameW, kAppFrameH)", client)
+        # Build inputs: receiver + key service dex sources and compiled res for the accessibility service config.
+        self.assertIn('HERE / "flatxr/WindowCommandReceiver.java"', stage)
+        self.assertIn('HERE / "flatxr/XrKeyService.java"', stage)
+        self.assertIn('def build_apk(manifest, output, dex=None, libs=(), res=None):', stage)
+        self.assertIn('res=HERE / "flatxr/res"', stage)
 
 
 if __name__ == "__main__":

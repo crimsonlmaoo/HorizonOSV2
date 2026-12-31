@@ -568,6 +568,23 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
     }
 
     private boolean start(Intent intent) {
+        ComponentName target = intent.getComponent();
+        boolean flatXr = target != null && FLAT_XR_PACKAGE.equals(target.getPackageName());
+        if (xrHost && !flatXr) {
+            // Window manager: apps launched from the XR shell open as their own XR window (separate
+            // VirtualDisplay + quad) instead of covering the shell/dock on the XR display.
+            try {
+                Intent request = new Intent("com.hzos.flatxr.action.OPEN_WINDOW");
+                request.setComponent(new ComponentName(FLAT_XR_PACKAGE, "com.hzos.flatxr.WindowCommandReceiver"));
+                request.putExtra("uri", intent.toUri(Intent.URI_INTENT_SCHEME));
+                sendBroadcast(request);
+                Log.i(TAG, "xr window manager: open " + intent);
+                return true;
+            } catch (RuntimeException error) {
+                Log.w(TAG, "cannot send XR window request " + intent, error);
+                return false;
+            }
+        }
         try {
             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return true;

@@ -1,27 +1,38 @@
 package com.hzos.flatxr;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.ActivityOptions;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.ResolveInfo;
 import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.WindowManager;
 
+import java.io.InputStream;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 /**
- * OpenXR client for HZOS: a test card (or an Android surface in {@code desktop} mode) and the HZOS XR Shell.
+ * OpenXR client and XR window manager for HZOS.
  *
- * <p>With {@code --ez shell true} ("HZOS XR Shell") the quad is a world-locked panel (LOCAL space) whose
- * texture comes from a VirtualDisplay hosting HZOS Shell with the v71 Navigator dock / Library. The
- * VirtualDisplay renders into this app's own {@link SurfaceTexture}; flatxr.cpp samples that external
- * texture and draws it into a normal OpenXR GL swapchain quad.
+ * <p>With {@code --ez shell true} ("HZOS XR Shell") the v71 shell panel and the detached dock are world-locked
+ * widgets rendered from one VirtualDisplay hosting HZOS Shell. Apps opened from HZOS Shell are routed here
+ * ({@code OPEN_WINDOW}) and each gets its own VirtualDisplay + SurfaceTexture + XR window quad, so they never
+ * cover the shell or the dock. Every app window has a title bar with a close button; closing it releases the
+ * display and force-stops the app.
  */
 public final class FlatXrActivity extends Activity {
     private static final String TAG = "FlatXr";
@@ -30,6 +41,11 @@ public final class FlatXrActivity extends Activity {
     private static final String SHELL_ACTIVITY = "org.hzos.shell.XrShellActivity";
     private static final int SHELL_WIDTH = 1920;
     private static final int SHELL_HEIGHT = 1080;
+    private static final int MAX_APP_WINDOWS = 4;
+    private static final int APP_WIDTH = 1280;
+    private static final int APP_HEIGHT = 800;
+    private static final int APP_DENSITY = 200;
+    private static final long APP_HOLD_MS = 180L;
     /**
      * DisplayManager.VIRTUAL_DISPLAY_FLAG_TRUSTED (system API, value 1 << 10). A public virtual display is
      * untrusted unless this is set, and untrusted displays only accept activities with
@@ -37,12 +53,32 @@ public final class FlatXrActivity extends Activity {
      */
     private static final int VIRTUAL_DISPLAY_FLAG_TRUSTED = 1 << 10;
 
-    private static FlatXrActivity active; // for ShellKeyReceiver broadcasts from the focused XR display
+    static FlatXrActivity active; // for broadcasts from the focused XR display / HZOS Shell and XrKeyService
 
-    private VirtualDisplay display; // the system drops the display when this is collected
+    /** One app running in its own XR window (own VirtualDisplay + SurfaceTexture). */
+    private static final class AppWindow {
+        int slot;
+        String pkg;
+        int displayId;
+        SurfaceTexture texture;
+        Surface surface;
+        VirtualDisplay display;
+        volatile boolean closed;
+        // Pointer injection: a quick press becomes one `input tap`; a hold/drag switches to motionevent.
+        boolean downPending;
+        boolean streamStarted;
+        int downX, downY;
+        Runnable holdTask;
+    }
+
+    private VirtualDisplay display; // shell-mode VirtualDisplay (released when the process exits)
     private SurfaceTexture shellTexture; // shell mode: producer side of HZOS XR shell frames
     private Surface shellSurface; // Surface(shellTexture), kept alive for the VirtualDisplay
     private boolean shell;
+
+    private final AppWindow[] appWindows = new AppWindow[MAX_APP_WINDOWS];
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService inputExecutor = Executors.newSingleThreadExecutor();
 
     static {
         System.loadLibrary("flatxr");
@@ -69,7 +105,10 @@ public final class FlatXrActivity extends Activity {
         Log.i(TAG, "runtime library: " + library
                 + (shell ? " (HZOS XR shell, world-locked LOCAL space)"
                         : world ? " (world-locked LOCAL space)" : ""));
-        if (shell) startShellDisplay();
+        if (shell) {
+            startShellDisplay();
+            enableKeyService();
+        }
         active = this;
         nativeStart(library, desktop, world, shell);
     }
@@ -77,6 +116,7 @@ public final class FlatXrActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (active == this) active = null;
+        closeAllAppWindows();
         super.onDestroy();
         nativeStop(); // ends the process, which also releases the virtual display
     }
@@ -86,10 +126,35 @@ public final class FlatXrActivity extends Activity {
         FlatXrActivity activity = active;
         if (activity == null || !activity.shell) return;
         activity.runOnUiThread(() -> {
-            Log.i(TAG, down ? "volume down pressed (gaze click)" : "volume down released");
+            Log.i(TAG, down ? "volume down pressed" : "volume down released");
             if (down) activity.nativeShellKeyDown();
             else activity.nativeShellKeyUp();
         });
+    }
+
+    /** Called by {@link WindowCommandReceiver}: window-manager commands from HZOS Shell / adb. */
+    static void onWindowCommand(Intent command) {
+        final FlatXrActivity activity = active;
+        if (activity == null || !activity.shell || command == null) return;
+        String action = command.getAction();
+        if ("com.hzos.flatxr.action.CLOSE_WINDOW".equals(action)) {
+            int slot = command.getIntExtra("slot", -1);
+            activity.mainHandler.post(() -> activity.closeAppWindow(slot));
+            return;
+        }
+        if ("com.hzos.flatxr.action.CLOSE_ALL_WINDOWS".equals(action)) {
+            activity.mainHandler.post(activity::closeAllAppWindows);
+            return;
+        }
+        if (!"com.hzos.flatxr.action.OPEN_WINDOW".equals(action)) return;
+        String uri = command.getStringExtra("uri");
+        if (uri == null) return;
+        try {
+            final Intent launch = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME);
+            activity.mainHandler.post(() -> activity.openAppWindow(launch));
+        } catch (Exception error) {
+            Log.w(TAG, "bad OPEN_WINDOW uri: " + uri, error);
+        }
     }
 
     /**
@@ -101,11 +166,11 @@ public final class FlatXrActivity extends Activity {
         if (shell && event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 if (event.getRepeatCount() == 0) {
-                    Log.i(TAG, "volume down pressed (gaze click)");
+                    Log.i(TAG, "volume down pressed (shell focused)");
                     nativeShellKeyDown();
                 }
             } else if (event.getAction() == KeyEvent.ACTION_UP) {
-                Log.i(TAG, "volume down released");
+                Log.i(TAG, "volume down released (shell focused)");
                 nativeShellKeyUp();
             }
             return true;
@@ -124,6 +189,250 @@ public final class FlatXrActivity extends Activity {
         intent.putExtra("downTime", downTime);
         intent.putExtra("eventTime", eventTime);
         sendBroadcast(intent);
+    }
+
+    /** Called from flatxr.cpp on the render thread when the gaze clicks an app window's close button. */
+    @SuppressWarnings("unused")
+    private void onCloseAppWindow(int slot) {
+        Log.i(TAG, "close button clicked on app window slot=" + slot);
+        mainHandler.post(() -> closeAppWindow(slot));
+    }
+
+    /** Called from flatxr.cpp on the render thread with a gaze pointer event for an app window content. */
+    @SuppressWarnings("unused")
+    private void onAppPointer(int slot, int action, int x, int y, long downTime, long eventTime) {
+        if (slot < 0 || slot >= MAX_APP_WINDOWS) return;
+        final AppWindow w = appWindows[slot];
+        if (w == null || w.closed) return;
+        synchronized (w) {
+            if (action == 0) { // ACTION_DOWN
+                w.downPending = true;
+                w.streamStarted = false;
+                w.downX = x;
+                w.downY = y;
+                final int sx = x, sy = y;
+                w.holdTask = () -> {
+                    synchronized (w) {
+                        if (w.closed || !w.downPending || w.streamStarted) return;
+                        w.downPending = false;
+                        w.streamStarted = true;
+                        w.holdTask = null;
+                        execInput(w, "motionevent", "DOWN", String.valueOf(sx), String.valueOf(sy));
+                    }
+                };
+                mainHandler.postDelayed(w.holdTask, APP_HOLD_MS);
+            } else if (action == 2) { // ACTION_MOVE
+                if (w.downPending && !w.streamStarted) {
+                    cancelHold(w);
+                    w.downPending = false;
+                    w.streamStarted = true;
+                    execInput(w, "motionevent", "DOWN", String.valueOf(w.downX), String.valueOf(w.downY));
+                }
+                if (w.streamStarted) execInput(w, "motionevent", "MOVE", String.valueOf(x), String.valueOf(y));
+            } else if (action == 1) { // ACTION_UP
+                cancelHold(w);
+                if (!w.streamStarted) {
+                    w.downPending = false;
+                    execInput(w, "tap", String.valueOf(x), String.valueOf(y));
+                } else {
+                    w.streamStarted = false;
+                    execInput(w, "motionevent", "UP", String.valueOf(x), String.valueOf(y));
+                }
+            }
+        }
+    }
+
+    private void cancelHold(AppWindow w) {
+        if (w.holdTask != null) {
+            mainHandler.removeCallbacks(w.holdTask);
+            w.holdTask = null;
+        }
+    }
+
+    private void execInput(final AppWindow w, final String... args) {
+        if (w.closed) return;
+        inputExecutor.execute(() -> {
+            if (w.closed) return;
+            List<String> cmd = new ArrayList<>();
+            cmd.add("/system/bin/input");
+            cmd.add("-d");
+            cmd.add(String.valueOf(w.displayId));
+            for (String arg : args) cmd.add(arg);
+            try {
+                Process process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+                StringBuilder out = new StringBuilder();
+                try (InputStream in = process.getInputStream()) {
+                    byte[] buf = new byte[256];
+                    int n;
+                    while ((n = in.read(buf)) != -1) out.append(new String(buf, 0, n));
+                }
+                int rc = process.waitFor();
+                if (!"MOVE".equals(args[0])) {
+                    Log.i(TAG, "app input " + String.join(" ", args) + " display=" + w.displayId + " rc=" + rc
+                            + (out.length() > 0 ? " out=" + out.toString().trim() : ""));
+                }
+            } catch (Exception error) {
+                Log.w(TAG, "app input failed: " + String.join(" ", cmd), error);
+            }
+        });
+    }
+
+    private void openAppWindow(Intent launch) {
+        if (!shell || launch == null) {
+            Log.w(TAG, "OPEN_WINDOW ignored (not a shell session): " + launch);
+            return;
+        }
+        int slot = -1;
+        for (int i = 0; i < MAX_APP_WINDOWS; i++) {
+            if (appWindows[i] == null) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0) {
+            Log.w(TAG, "too many app windows; ignoring " + launch);
+            return;
+        }
+        String pkg = launch.getPackage();
+        ComponentName component = launch.getComponent();
+        if (component != null) pkg = component.getPackageName();
+        if (pkg == null) {
+            ResolveInfo info = getPackageManager().resolveActivity(launch, 0);
+            if (info != null && info.activityInfo != null) pkg = info.activityInfo.packageName;
+        }
+        AppWindow w = new AppWindow();
+        w.slot = slot;
+        w.pkg = pkg;
+        w.texture = new SurfaceTexture(false);
+        w.texture.setDefaultBufferSize(APP_WIDTH, APP_HEIGHT);
+        w.surface = new Surface(w.texture);
+        w.display = getSystemService(DisplayManager.class).createVirtualDisplay("HZOS app " + slot, APP_WIDTH,
+                APP_HEIGHT, APP_DENSITY, w.surface, DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+                        | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY | VIRTUAL_DISPLAY_FLAG_TRUSTED);
+        w.displayId = w.display.getDisplay().getDisplayId();
+        appWindows[slot] = w;
+        nativeAddAppWindow(slot, w.texture, w.displayId);
+        Log.i(TAG, "opening app window slot=" + slot + " pkg=" + pkg + " display=" + w.displayId + " launch=" + launch);
+        try {
+            Intent i = new Intent(launch);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+            ActivityOptions options = ActivityOptions.makeBasic();
+            options.setLaunchDisplayId(w.displayId);
+            startActivity(i, options.toBundle());
+        } catch (RuntimeException error) {
+            Log.e(TAG, "cannot launch " + pkg + " on display " + w.displayId, error);
+            closeAppWindow(slot);
+        }
+    }
+
+    private void closeAppWindow(int slot) {
+        if (slot < 0 || slot >= MAX_APP_WINDOWS) return;
+        final AppWindow w = appWindows[slot];
+        if (w == null) return;
+        appWindows[slot] = null;
+        synchronized (w) {
+            w.closed = true;
+            cancelHold(w);
+        }
+        Log.i(TAG, "closing app window slot=" + slot + " pkg=" + w.pkg + " display=" + w.displayId);
+        try {
+            nativeRemoveAppWindow(slot);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "nativeRemoveAppWindow failed", error);
+        }
+        try {
+            if (w.display != null) w.display.release();
+        } catch (RuntimeException error) {
+            Log.w(TAG, "display release failed", error);
+        }
+        try {
+            if (w.surface != null) w.surface.release();
+        } catch (RuntimeException error) {
+            Log.w(TAG, "surface release failed", error);
+        }
+        try {
+            if (w.texture != null) w.texture.release();
+        } catch (RuntimeException error) {
+            Log.w(TAG, "texture release failed", error);
+        }
+        if (w.pkg != null && !w.pkg.equals(SHELL_PACKAGE) && !w.pkg.equals(getPackageName())) {
+            forceStopApp(w.pkg);
+        }
+    }
+
+    /**
+     * Closing an app window really stops the app. {@code /system/bin/cmd activity} rejects callers that are not
+     * shell/root (exit 255 with no output even for {@code get-current-user}), so call the activity service
+     * through {@link ActivityManager#forceStopPackage}, which this platform-signed app may use via its
+     * FORCE_STOP_PACKAGES permission. Falls back to the cmd binary only if the framework method is unavailable.
+     */
+    private void forceStopApp(final String pkg) {
+        inputExecutor.execute(() -> {
+            try {
+                ActivityManager am = getSystemService(ActivityManager.class);
+                Method method = ActivityManager.class.getMethod("forceStopPackage", String.class);
+                method.invoke(am, pkg);
+                Log.i(TAG, "force-stop " + pkg + " via ActivityManager.forceStopPackage");
+                return;
+            } catch (NoSuchMethodException error) {
+                Log.w(TAG, "forceStopPackage(String) not available; trying forceStopPackageAsUser");
+            } catch (Throwable error) {
+                Throwable cause = error.getCause() != null ? error.getCause() : error;
+                Log.w(TAG, "force-stop " + pkg + " failed via ActivityManager", cause);
+                return;
+            }
+            try {
+                ActivityManager am = getSystemService(ActivityManager.class);
+                Method method = ActivityManager.class.getMethod("forceStopPackageAsUser", String.class, int.class);
+                method.invoke(am, pkg, 0); // USER_SYSTEM: hzxr/HZOS run in the single user 0
+                Log.i(TAG, "force-stop " + pkg + " via ActivityManager.forceStopPackageAsUser");
+                return;
+            } catch (NoSuchMethodException error) {
+                Log.w(TAG, "forceStopPackageAsUser not available; trying cmd activity");
+            } catch (Throwable error) {
+                Throwable cause = error.getCause() != null ? error.getCause() : error;
+                Log.w(TAG, "force-stop " + pkg + " failed via ActivityManager.forceStopPackageAsUser", cause);
+                return;
+            }
+            try {
+                Process process = new ProcessBuilder("/system/bin/cmd", "activity", "force-stop", pkg)
+                        .redirectErrorStream(true).start();
+                StringBuilder output = new StringBuilder();
+                try (InputStream in = process.getInputStream()) {
+                    byte[] buffer = new byte[512];
+                    int n;
+                    while ((n = in.read(buffer)) != -1) output.append(new String(buffer, 0, n));
+                }
+                int rc = process.waitFor();
+                Log.i(TAG, "force-stop " + pkg + " cmd rc=" + rc + (rc == 0 ? "" : " out=" + output));
+            } catch (Exception error) {
+                Log.w(TAG, "force-stop failed for " + pkg, error);
+            }
+        });
+    }
+
+    private void closeAllAppWindows() {
+        for (int i = 0; i < MAX_APP_WINDOWS; i++) {
+            if (appWindows[i] != null) closeAppWindow(i);
+        }
+    }
+
+    /** Enable the Volume Down accessibility key filter so gaze clicks work even when an app window has focus. */
+    private void enableKeyService() {
+        try {
+            String service = getPackageName() + "/" + XrKeyService.class.getName();
+            String current = Settings.Secure.getString(getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (current == null || !current.contains(service)) {
+                String next = (current == null || current.isEmpty()) ? service : current + ":" + service;
+                Settings.Secure.putString(getContentResolver(),
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, next);
+            }
+            Settings.Secure.putInt(getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 1);
+            Log.i(TAG, "accessibility key filter enabled: " + service);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "cannot enable key filter service", error);
+        }
     }
 
     /** Shell mode: VirtualDisplay -> SurfaceTexture (created and attached to GL by flatxr.cpp). */
@@ -166,6 +475,10 @@ public final class FlatXrActivity extends Activity {
     }
 
     private native void nativeSetShellTexture(SurfaceTexture texture);
+
+    private native void nativeAddAppWindow(int slot, SurfaceTexture texture, int displayId);
+
+    private native void nativeRemoveAppWindow(int slot);
 
     private native void nativeShellKeyDown();
 
