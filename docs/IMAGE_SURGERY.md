@@ -99,7 +99,7 @@ Result on the booted GSI (`artifacts\v71-quick\work\VrShell-useslib-resigned.apk
 
 ## Build and verify
 
-From `H:\HZOSV2` in PowerShell:
+From `H:\CustomOSQuest2` in PowerShell:
 
 ```powershell
 python -u -X utf8 image\build_hzos_gsi.py

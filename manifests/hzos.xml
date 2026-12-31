@@ -9,8 +9,8 @@
 -->
 <manifest>
 
-  <!-- The directory that contains the HZOSV2 repository. EDIT THIS to match your
-       machine. The default is H:\HZOSV2 as seen from WSL2. -->
+  <!-- The directory that contains the CustomOSQuest2 repository. EDIT THIS to match your
+       machine. The default is H:\CustomOSQuest2 as seen from WSL2. -->
   <remote  name="hzos"
            fetch="file:///mnt/h/" />
 
@@ -19,11 +19,11 @@
 
   <!-- HZOS keeps all of its components in one repository. Each split/* branch has
        the history of one directory and is created by make-splits.sh. -->
-  <project path="device/meta/hollywood" name="HZOSV2" remote="hzos" revision="refs/heads/split/device_meta_hollywood" />
-  <project path="vendor/meta/hollywood" name="HZOSV2" remote="hzos" revision="refs/heads/split/vendor_meta_hollywood" />
-  <project path="hzos/horizon" name="HZOSV2" remote="hzos" revision="refs/heads/split/horizon" />
-  <project path="hzos/identity" name="HZOSV2" remote="hzos" revision="refs/heads/split/identity" />
-  <project path="hzos/ui/hzos-shell" name="HZOSV2" remote="hzos" revision="refs/heads/split/ui_hzos_shell" />
+  <project path="device/meta/hollywood" name="CustomOSQuest2" remote="hzos" revision="refs/heads/split/device_meta_hollywood" />
+  <project path="vendor/meta/hollywood" name="CustomOSQuest2" remote="hzos" revision="refs/heads/split/vendor_meta_hollywood" />
+  <project path="hzos/horizon" name="CustomOSQuest2" remote="hzos" revision="refs/heads/split/horizon" />
+  <project path="hzos/identity" name="CustomOSQuest2" remote="hzos" revision="refs/heads/split/identity" />
+  <project path="hzos/ui/hzos-shell" name="CustomOSQuest2" remote="hzos" revision="refs/heads/split/ui_hzos_shell" />
 
   <!-- Meta's kernel source, from branch oculus-quest2-kernel-master. The pinned
        commit is "Oculus Quest 2 kernel project build: 5237196.1410.150", which is

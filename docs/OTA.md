@@ -19,7 +19,7 @@ Quest 2's public archive goes from v69 to v71; parent research confirms Meta ski
 
 ## Exact commands
 
-Run from `H:\HZOSV2`. Python 3.11+ is sufficient for the fetcher and scanner; extraction uses the local payload dumper for `payload.bin` OTAs.
+Run from `H:\CustomOSQuest2`. Python 3.11+ is sufficient for the fetcher and scanner; extraction uses the local payload dumper for `payload.bin` OTAs.
 
 ```powershell
 # Metadata only; default mode does not create an OTA file.
@@ -31,20 +31,20 @@ python -u -X utf8 ota\fetch_ota.py --id current-stock --download
 python -u -X utf8 ota\fetch_ota.py --id v71-fallback --download
 
 # Extract all payload partitions, or selected partitions.
-python -u -X utf8 ota\extract_ota.py H:\HZOSV2\artifacts\ota\q2_52371960014100150.zip
-python -u -X utf8 ota\extract_ota.py H:\HZOSV2\artifacts\ota\q2_52371960014100150.zip --partitions system system_ext product vendor odm
+python -u -X utf8 ota\extract_ota.py H:\CustomOSQuest2\artifacts\ota\q2_52371960014100150.zip
+python -u -X utf8 ota\extract_ota.py H:\CustomOSQuest2\artifacts\ota\q2_52371960014100150.zip --partitions system system_ext product vendor odm
 
 # Inventory a payload-dumper output folder or one partition image.
-python -u -X utf8 ota\blob_inventory.py H:\HZOSV2\artifacts\ota\extracted\q2_52371960014100150 -o H:\HZOSV2\artifacts\ota\current-stock-inventory.json
-python -u -X utf8 ota\blob_inventory.py H:\HZOSV2\artifacts\ota\extracted\q2_52371960014100150\vendor.img -o H:\HZOSV2\artifacts\ota\vendor-inventory.json
+python -u -X utf8 ota\blob_inventory.py H:\CustomOSQuest2\artifacts\ota\extracted\q2_52371960014100150 -o H:\CustomOSQuest2\artifacts\ota\current-stock-inventory.json
+python -u -X utf8 ota\blob_inventory.py H:\CustomOSQuest2\artifacts\ota\extracted\q2_52371960014100150\vendor.img -o H:\CustomOSQuest2\artifacts\ota\vendor-inventory.json
 
 # Synthetic-only offline checks.
 python -u -X utf8 -m unittest discover -s ota\tests -v
 ```
 
-The downloader defaults to `H:\HZOSV2\artifacts\ota`, uses `.part` files to resume, and requires a catalog SHA-256 match before publishing the final ZIP name. It uses HEAD and a one-byte Range request to determine current size and range support. For custom paths inside the repository, it refuses destinations outside `artifacts/`.
+The downloader defaults to `H:\CustomOSQuest2\artifacts\ota`, uses `.part` files to resume, and requires a catalog SHA-256 match before publishing the final ZIP name. It uses HEAD and a one-byte Range request to determine current size and range support. For custom paths inside the repository, it refuses destinations outside `artifacts/`.
 
-The extractor defaults to `H:\HZOSV2\artifacts\ota\extracted\<zip-stem>`. It uses `H:\Quest2_Research\tools\payload-dumper-go.exe` if available. For a zip that already contains partition `.img` entries, its standard-library fallback copies the requested images. It inspects the Android payload manifest: when a partition update has `old_partition_info`, the package is incremental and needs matching old images named `<partition>.img`. Pass `--old-images <directory>` to supply them; the script checks the required names and forwards the directory to payload-dumper-go's `-old` option. Without matching base images it reports the missing partitions and stops. A verified full OTA is the simpler reproducible input.
+The extractor defaults to `H:\CustomOSQuest2\artifacts\ota\extracted\<zip-stem>`. It uses `H:\Quest2_Research\tools\payload-dumper-go.exe` if available. For a zip that already contains partition `.img` entries, its standard-library fallback copies the requested images. It inspects the Android payload manifest: when a partition update has `old_partition_info`, the package is incremental and needs matching old images named `<partition>.img`. Pass `--old-images <directory>` to supply them; the script checks the required names and forwards the directory to payload-dumper-go's `-old` option. Without matching base images it reports the missing partitions and stops. A verified full OTA is the simpler reproducible input.
 
 ## How workstreams consume results
 

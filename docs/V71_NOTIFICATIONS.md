@@ -1,4 +1,4 @@
-﻿# Quest 2 v71 notifications and HZOS
+# Quest 2 v71 notifications and HZOS
 
 **Scope and confidence.** Offline inspection of the Quest 2 v71 OTA build `51203760112800150`, the current-stock v2.10 manifest, and HZOS source. Package manifests and source references below are static evidence. Where the call path depends on DEX behavior not fully reconstructed, it is marked as an inference. This work did not use ADB, fastboot, or the headset, and did not copy APK members or blobs into the repository.
 
@@ -115,7 +115,7 @@ Useful status checks are `adb shell dumpsys notification`, `adb shell dumpsys ac
 
 ## Offline validation
 
-Run these from `H:\HZOSV2`; they inspect local artifacts only:
+Run these from `H:\CustomOSQuest2`; they inspect local artifacts only:
 
 ```powershell
 python -u -X utf8 ui\v71-port\list_ui_assets.py artifacts\v71-ui\51203760112800150\manifest.json --packages

@@ -77,13 +77,13 @@ HZOS is based on **LineageOS 21** (Android 14), like the GSI that already booted
 
 ```sh
 # HZOS directories have to be committed and split to branches first
-cd /mnt/h/HZOSV2
+cd /mnt/h/CustomOSQuest2
 bash manifests/make-splits.sh --apply
 
 mkdir -p ~/android/hzos && cd ~/android/hzos
 repo init -u https://github.com/LineageOS/android.git -b lineage-21.0 --git-lfs --no-clone-bundle
 mkdir -p .repo/local_manifests
-cp /mnt/h/HZOSV2/manifests/hzos.xml .repo/local_manifests/
+cp /mnt/h/CustomOSQuest2/manifests/hzos.xml .repo/local_manifests/
 repo sync -c -j8
 ```
 
@@ -98,7 +98,7 @@ there:
 ```sh
 cd ~/android/hzos
 python3 vendor/meta/hollywood/extract-files.py \
-    /mnt/h/HZOSV2/artifacts/ota/extracted/q2_52371960014100150 --apply --stage-images
+    /mnt/h/CustomOSQuest2/artifacts/ota/extracted/q2_52371960014100150 --apply --stage-images
 ```
 
 By default, the stock `vendor.img` and `odm.img` are packaged without changes. Without this step, the
@@ -149,7 +149,7 @@ file "$IMAGE"                              # has to say ext4, not "Android spars
 e2fsck -fn "$IMAGE"
 stat -c '%s bytes' "$IMAGE"                # the DSU system size
 
-DEST=/mnt/h/HZOSV2/artifacts/aosp
+DEST=/mnt/h/CustomOSQuest2/artifacts/aosp
 mkdir -p "$DEST"
 cp "$IMAGE" "$DEST/hzos-dsu-system.img"
 (cd "$DEST" && sha256sum hzos-dsu-system.img > hzos-dsu-system.img.sha256)
@@ -209,7 +209,7 @@ Things to keep in sync:
 | `Invalid lunch combo` | The release name is missing. Use `<product>-ap2a-userdebug`. |
 | `lunch` cannot find the product | `device/meta/hollywood` was not synced. Check `.repo/local_manifests/hzos.xml` and that `make-splits.sh --apply` was run. |
 | `repo sync` cannot find `split/...` | The directory was not committed when `make-splits.sh` ran. It lists such directories as `MISSING`. |
-| `repo sync` reports dubious ownership | `git config --global --add safe.directory /mnt/h/HZOSV2/.git` |
+| `repo sync` reports dubious ownership | `git config --global --add safe.directory /mnt/h/CustomOSQuest2/.git` |
 | `HZOS_VENDOR_MODE=blobs needs blobs` | Do step 3, or unset the variable. |
 | `VERIFIED entries are missing` | Wrong build, or `odm` or `system_ext` was not extracted from the OTA. |
 | `is an Android sparse image` | `simg2img vendor.img vendor.raw.img`, then use that file as `vendor.img`. |
@@ -217,7 +217,7 @@ Things to keep in sync:
 | No dtbo in the output | Normal without a stock `dtbo.img` in step 3, because its partition size is unknown. |
 | `checkvintf` fails with the stock images staged | The `vendor.oculus.*` HALs are not in a framework matrix. Add them to one in `device/meta/hollywood`, as noted in `BoardConfig.mk`. |
 | `sepolicy` neverallow in `horizoncompat` | Fix the rule in `sepolicy/private/`. Do not disable neverallow checks. |
-| Module already defined | Two copies of a component in the tree, often a second HZOSV2 checkout. Keep it outside of the Android tree. |
+| Module already defined | Two copies of a component in the tree, often a second workspace checkout. Keep it outside of the Android tree. |
 | Killed, or `ninja` exits without an error | Out of memory. Use `m -j4` and see [Prerequisites](#prerequisites). |
 | Very slow build | The tree is below `/mnt`. Move it to the Linux file system. |
 

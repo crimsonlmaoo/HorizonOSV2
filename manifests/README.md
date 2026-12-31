@@ -20,7 +20,7 @@ symlinks. So each HZOS directory is split to a `split/*` branch of this reposito
 Commit your changes, then create the branches. This only adds local branches, nothing is pushed.
 
 ```sh
-cd /mnt/h/HZOSV2
+cd /mnt/h/CustomOSQuest2
 bash manifests/make-splits.sh            # show what would be done
 bash manifests/make-splits.sh --apply
 ```
@@ -33,12 +33,12 @@ Then set up the Android tree on a Linux file system, not below `/mnt`:
 mkdir -p ~/android/hzos && cd ~/android/hzos
 repo init -u https://github.com/LineageOS/android.git -b lineage-21.0 --git-lfs --no-clone-bundle
 mkdir -p .repo/local_manifests
-cp /mnt/h/HZOSV2/manifests/hzos.xml .repo/local_manifests/
+cp /mnt/h/CustomOSQuest2/manifests/hzos.xml .repo/local_manifests/
 repo sync -c -j8
 ```
 
-If this repository is not at `H:\HZOSV2`, edit the `hzos` remote in the copied file. If git complains
-about dubious ownership, run `git config --global --add safe.directory /mnt/h/HZOSV2/.git`.
+If this repository is not at `H:\CustomOSQuest2`, edit the `hzos` remote in the copied file. If git complains
+about dubious ownership, run `git config --global --add safe.directory /mnt/h/CustomOSQuest2/.git`.
 
 After more changes to HZOS, run `make-splits.sh --apply` again, followed by
 `repo sync device/meta/hollywood vendor/meta/hollywood hzos/horizon hzos/identity hzos/ui/hzos-shell`.

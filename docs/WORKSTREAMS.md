@@ -1,6 +1,11 @@
 # HZOS Workstreams and Delegation Record
 
 Base-coding phase (P1), started 2026-12-30 from `H:\HZOSV2` (fork of `H:\LineageOSPort`).
+
+> **Workspace note (2026-12-30):** the checkout was moved from `H:\HZOSV2` to
+> `H:\CustomOSQuest2`. Paths and device state in earlier rounds below are historical. Agents now
+> read the local-only `fork.md` (root) and tracked `AGENTS.md` first; `src/fork.md` is a pointer
+> to `fork.md`. Current reusable fork template: `FORK_TEMPLATE.md`.
 Parent/integrator: **DeepSeek V4.1 Flash** (this session). Subagents run in the same working
 copy with **disjoint path ownership**, read `src/fork.md` + `README.md` first, and are under a
 strict **no adb / no fastboot / no USB / no device testing** rule. Nothing is committed or

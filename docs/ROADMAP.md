@@ -16,7 +16,7 @@ Status legend: ☑ done · ◐ in progress / scaffolded · ☐ not started
 ## Phase P0 — Fork and workstream setup ☑
 
 - [x] Read `H:\LineageOSPort\src\fork.md` and upstream README.
-- [x] Clone the port locally to `H:\HZOSV2` (history preserved; `upstream` → local port,
+- [x] Clone the port locally to `H:\CustomOSQuest2` (originally `H:\HZOSV2`, moved 2026-12-30; history preserved; `upstream` → local port,
       `github` → original repo; `src/fork.md` copied locally and remains ignored).
 - [x] Define workstreams with non-overlapping path ownership and launch subagents:
       GPT-6 Luna xhigh (OTA, HorizonCompat+identity, UI), Claude Opus 5.6 high (device tree,

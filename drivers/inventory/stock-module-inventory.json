@@ -445,7 +445,7 @@
   "generated_utc": "2026-12-30T01:44:52+00:00",
   "inputs": {
     "hollywood_defconfig": "H:\\oculus-linux-kernel\\oculus-linux-kernel\\arch\\arm64\\configs\\vendor\\oculus_hollywood_defconfig",
-    "hzos_config_read_only_reference": "H:\\HZOSV2\\kernel\\configs\\hzos.config",
+    "hzos_config_read_only_reference": "H:\\CustomOSQuest2\\kernel\\configs\\hzos.config",
     "kernel_tree": "H:\\oculus-linux-kernel\\oculus-linux-kernel",
     "kona_defconfig": "H:\\oculus-linux-kernel\\oculus-linux-kernel\\arch\\arm64\\configs\\vendor\\oculus_kona_defconfig",
     "vendor_image": "H:\\Quest2_Research\\ota_5237196\\parts\\vendor.img",

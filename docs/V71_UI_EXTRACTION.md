@@ -10,21 +10,21 @@ under ignored `artifacts/` paths and must not be committed or redistributed.
 The source is the Quest 2 (`hollywood`) v71 OTA, build `51203760112800150` (Android 12). The
 verified archive is `artifacts/ota/q2_51203760112800150.zip` (1,078,863,990 bytes,
 SHA-256 `157f6b99669d9e90ad8a14ba012d055a7d659c4c581119aba66c8d6b9334e82e`). The archive URL and
-expected digest are recorded in `ota/catalog.json`. From `H:\HZOSV2`:
+expected digest are recorded in `ota/catalog.json`. From `H:\CustomOSQuest2`:
 
 ```powershell
 python -u -X utf8 ota\fetch_ota.py --id v71-fallback --download
-python -u -X utf8 ota\extract_ota.py H:\HZOSV2\artifacts\ota\q2_51203760112800150.zip `
+python -u -X utf8 ota\extract_ota.py H:\CustomOSQuest2\artifacts\ota\q2_51203760112800150.zip `
   --partitions system system_ext product vendor odm
 python -u -X utf8 ui\v71-port\extract_v71_ui.py `
-  H:\HZOSV2\artifacts\ota\extracted\q2_51203760112800150 `
+  H:\CustomOSQuest2\artifacts\ota\extracted\q2_51203760112800150 `
   --build 51203760112800150 --priority-only
 python -u -X utf8 ui\v71-port\update_native_manifest.py `
-  H:\HZOSV2\artifacts\v71-ui\51203760112800150\manifest.json
+  H:\CustomOSQuest2\artifacts\v71-ui\51203760112800150\manifest.json
 python -u -X utf8 ui\v71-port\list_ui_assets.py `
-  H:\HZOSV2\artifacts\v71-ui\51203760112800150\manifest.json --packages
+  H:\CustomOSQuest2\artifacts\v71-ui\51203760112800150\manifest.json --packages
 python -u -X utf8 ui\v71-port\list_ui_assets.py `
-  H:\HZOSV2\artifacts\v71-ui\51203760112800150\manifest.json --category audio
+  H:\CustomOSQuest2\artifacts\v71-ui\51203760112800150\manifest.json --category audio
 ```
 
 The OTA extractor uses the local `H:\Quest2_Research\tools\payload-dumper-go.exe`. For a
@@ -132,20 +132,20 @@ Quest 2 v71 is Android 12 (`SQ3A.220605.009.A1`); the recorded current-stock bui
 Reproduce the current stock stage and compare with:
 
 ```powershell
-python -u -X utf8 ota\extract_ota.py H:\HZOSV2\artifacts\ota\q2_52371960014100150.zip `
+python -u -X utf8 ota\extract_ota.py H:\CustomOSQuest2\artifacts\ota\q2_52371960014100150.zip `
   --partitions system system_ext product vendor odm
 python -u -X utf8 ui\v71-port\extract_v71_ui.py `
-  H:\HZOSV2\artifacts\ota\extracted\q2_52371960014100150 `
+  H:\CustomOSQuest2\artifacts\ota\extracted\q2_52371960014100150 `
   --build 52371960014100150 --priority-only
 python -u -X utf8 ui\v71-port\compare_ui_manifests.py `
-  H:\HZOSV2\artifacts\v71-ui\51203760112800150\manifest.json `
-  H:\HZOSV2\artifacts\v71-ui\52371960014100150\manifest.json
+  H:\CustomOSQuest2\artifacts\v71-ui\51203760112800150\manifest.json `
+  H:\CustomOSQuest2\artifacts\v71-ui\52371960014100150\manifest.json
 python -u -X utf8 ui\v71-port\inspect_apk_dependencies.py `
-  H:\HZOSV2\artifacts\v71-ui\51203760112800150\manifest.json `
-  H:\HZOSV2\artifacts\v71-ui\52371960014100150\manifest.json
+  H:\CustomOSQuest2\artifacts\v71-ui\51203760112800150\manifest.json `
+  H:\CustomOSQuest2\artifacts\v71-ui\52371960014100150\manifest.json
 python -u -X utf8 ui\v71-port\compare_framework_jars.py `
-  H:\HZOSV2\artifacts\v71-ui\51203760112800150\manifest.json `
-  H:\HZOSV2\artifacts\v71-ui\52371960014100150\manifest.json
+  H:\CustomOSQuest2\artifacts\v71-ui\51203760112800150\manifest.json `
+  H:\CustomOSQuest2\artifacts\v71-ui\52371960014100150\manifest.json
 ```
 
 The payload is full (`incremental=false`). `payload-dumper-go` wrote all five images at the sizes
@@ -241,9 +241,9 @@ Recreate it with:
 
 ```powershell
 python -u -X utf8 ui\v71-port\extract_all_sounds.py `
-  --manifest H:\HZOSV2\artifacts\v71-ui\51203760112800150\manifest.json `
-  --manifest H:\HZOSV2\artifacts\v71-ui\52371960014100150\manifest.json `
-  --output H:\HZOSV2\artifacts\v71-ui\Sounds --replace
+  --manifest H:\CustomOSQuest2\artifacts\v71-ui\51203760112800150\manifest.json `
+  --manifest H:\CustomOSQuest2\artifacts\v71-ui\52371960014100150\manifest.json `
+  --output H:\CustomOSQuest2\artifacts\v71-ui\Sounds --replace
 ```
 
 ## Running stock APKs on the Android 14 GSI
@@ -324,14 +324,14 @@ and inspect playback/rendering separately from APK execution, using exact paths 
 `manifest.json`:
 
 ```powershell
-adb push H:\HZOSV2\artifacts\v71-ui\51203760112800150\files\product\media\audio\ui\<sound-file> `
+adb push H:\CustomOSQuest2\artifacts\v71-ui\51203760112800150\files\product\media\audio\ui\<sound-file> `
   /data/local/tmp/hzos-v71/
-adb push H:\HZOSV2\artifacts\v71-ui\51203760112800150\files\<partition>\<path-to-icon> `
+adb push H:\CustomOSQuest2\artifacts\v71-ui\51203760112800150\files\<partition>\<path-to-icon> `
   /data/local/tmp/hzos-v71/
 ```
 
 To check Package Manager acceptance separately, the staged APK path is
-`H:\HZOSV2\artifacts\v71-ui\51203760112800150\files\system_ext\priv-app\VrShell\VrShell.apk`;
+`H:\CustomOSQuest2\artifacts\v71-ui\51203760112800150\files\system_ext\priv-app\VrShell\VrShell.apk`;
 an optional test command is `adb install -r <that APK path>`. This is a basic user-install test,
 not a system-image integration, and is expected to be insufficient for privileged permissions or
 VR services.

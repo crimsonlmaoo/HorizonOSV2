@@ -29,7 +29,7 @@ world-locked Flat XR test client; it does not report tracker readiness.
 
 ## Build and offline results
 
-Run from `H:\HZOSV2`:
+Run from `H:\CustomOSQuest2`:
 
 ```powershell
 python -u -X utf8 ui\hzos-panel-host\build.py --target library

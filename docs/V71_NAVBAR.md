@@ -38,7 +38,7 @@ The module deliberately leaves the Activity theme resource alone. The Activity c
 
 ## Build and integration
 
-Build from `H:\HZOSV2`:
+Build from `H:\CustomOSQuest2`:
 
 ```powershell
 python -u -X utf8 ui\hzos-navbar\build.py

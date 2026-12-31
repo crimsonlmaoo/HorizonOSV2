@@ -4,7 +4,7 @@ This module builds a freeform-ready APK from the real Quest 2 v71 `LibraryPanelA
 
 ## Build
 
-From `H:\HZOSV2` in PowerShell:
+From `H:\CustomOSQuest2` in PowerShell:
 
 ```powershell
 python -u -X utf8 ui\hzos-navbar\build.py

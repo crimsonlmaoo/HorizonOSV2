@@ -8,7 +8,7 @@ This directory contains a small, offline-oriented pipeline for Quest 2 (`hollywo
 
 ## Fetch
 
-All commands below run from `H:\HZOSV2` with Python 3.11+ and use only the standard library.
+All commands below run from `H:\CustomOSQuest2` with Python 3.11+ and use only the standard library.
 
 ```powershell
 python -u -X utf8 ota\fetch_ota.py --help
@@ -17,7 +17,7 @@ python -u -X utf8 ota\fetch_ota.py --id v71-fallback         # default is dry-ru
 python -u -X utf8 ota\fetch_ota.py --id current-stock --download
 ```
 
-The default mode sends HEAD and `Range: bytes=0-0` metadata preflights and prints the URL, known hash, and size. It does not create a file. `--download` is the only mode that writes an OTA. Downloads go to `H:\HZOSV2\artifacts\ota` by default, resume through a sibling `.part` file, and are renamed to `.zip` only after the catalog SHA-256 matches. If the server ignores a resume range, the downloader restarts the partial from byte zero. Existing complete files are verified before reuse. A corrupt completed partial is discarded.
+The default mode sends HEAD and `Range: bytes=0-0` metadata preflights and prints the URL, known hash, and size. It does not create a file. `--download` is the only mode that writes an OTA. Downloads go to `H:\CustomOSQuest2\artifacts\ota` by default, resume through a sibling `.part` file, and are renamed to `.zip` only after the catalog SHA-256 matches. If the server ignores a resume range, the downloader restarts the partial from byte zero. Existing complete files are verified before reuse. A corrupt completed partial is discarded.
 
 A dry-run for `v70-target` fails with an explicit message because no verified Quest 2 URL/hash exists. The CLI will not guess another headset's file.
 
@@ -25,19 +25,19 @@ A dry-run for `v70-target` fails with an explicit message because no verified Qu
 
 ```powershell
 python -u -X utf8 ota\extract_ota.py --help
-python -u -X utf8 ota\extract_ota.py H:\HZOSV2\artifacts\ota\q2_52371960014100150.zip
-python -u -X utf8 ota\extract_ota.py H:\HZOSV2\artifacts\ota\q2_52371960014100150.zip --partitions system vendor odm
+python -u -X utf8 ota\extract_ota.py H:\CustomOSQuest2\artifacts\ota\q2_52371960014100150.zip
+python -u -X utf8 ota\extract_ota.py H:\CustomOSQuest2\artifacts\ota\q2_52371960014100150.zip --partitions system vendor odm
 ```
 
-The default output is `H:\HZOSV2\artifacts\ota\extracted\<zip-stem>`. A `payload.bin` is handed to `H:\Quest2_Research\tools\payload-dumper-go.exe` when present. Partition filters are passed to that tool. If the OTA already contains standalone partition `.img` entries, Python's `zipfile` module copies only the selected image entries as a fallback.
+The default output is `H:\CustomOSQuest2\artifacts\ota\extracted\<zip-stem>`. A `payload.bin` is handed to `H:\Quest2_Research\tools\payload-dumper-go.exe` when present. Partition filters are passed to that tool. If the OTA already contains standalone partition `.img` entries, Python's `zipfile` module copies only the selected image entries as a fallback.
 
 The extractor reads the Android `CrAU` header and protobuf manifest to detect `old_partition_info`. Incremental packages require matching old images named `<partition>.img`; pass `--old-images <directory>` and the script forwards that directory to payload-dumper-go's `-old` option. If the matching files are absent, extraction stops and names the missing partitions. A full payload needs the local payload dumper. `--out-dir` is supported; any output path inside the repository must remain below `artifacts/`.
 
 ## Inventory
 
 ```powershell
-python -u -X utf8 ota\blob_inventory.py H:\HZOSV2\artifacts\ota\extracted\q2_52371960014100150 -o H:\HZOSV2\artifacts\ota\current-stock-inventory.json
-python -u -X utf8 ota\blob_inventory.py H:\HZOSV2\artifacts\ota\extracted\q2_52371960014100150\vendor.img -o H:\HZOSV2\artifacts\ota\vendor-inventory.json
+python -u -X utf8 ota\blob_inventory.py H:\CustomOSQuest2\artifacts\ota\extracted\q2_52371960014100150 -o H:\CustomOSQuest2\artifacts\ota\current-stock-inventory.json
+python -u -X utf8 ota\blob_inventory.py H:\CustomOSQuest2\artifacts\ota\extracted\q2_52371960014100150\vendor.img -o H:\CustomOSQuest2\artifacts\ota\vendor-inventory.json
 ```
 
 For an extracted directory, the scanner walks files directly. For partition images it tries 7-Zip, then read-only `debugfs`; if neither can inspect the filesystem it scans raw bytes for `ro.*` build properties and ZIP local-file headers. APK package names are parsed from text or binary Android manifests when an APK can be read. The inventory includes build properties, APK paths/package names, likely UI assets, likely vendor blobs, tool/warning information, and heuristic raw-scan hits. It is an index, not an extraction or licensing tool.

@@ -69,10 +69,10 @@ the extracted root or partition images.
 Example with an OTA workstream output:
 
 ```powershell
-python -u -X utf8 ui\tools\ui_inventory.py H:\HZOSV2\artifacts\ota\extracted\quest2-v71 `
-  --output H:\HZOSV2\artifacts\ui-port\quest2-v71\inventory.json
+python -u -X utf8 ui\tools\ui_inventory.py H:\CustomOSQuest2\artifacts\ota\extracted\quest2-v71 `
+  --output H:\CustomOSQuest2\artifacts\ui-port\quest2-v71\inventory.json
 python -u -X utf8 ui\port\extract_ui_assets.py `
-  --inventory H:\HZOSV2\artifacts\ui-port\quest2-v71\inventory.json `
+  --inventory H:\CustomOSQuest2\artifacts\ui-port\quest2-v71\inventory.json `
   --target quest2-v71
 ```
 
@@ -80,7 +80,7 @@ Or scan the extracted root directly:
 
 ```powershell
 python -u -X utf8 ui\port\extract_ui_assets.py `
-  --root H:\HZOSV2\artifacts\ota\extracted\quest2-v71 `
+  --root H:\CustomOSQuest2\artifacts\ota\extracted\quest2-v71 `
   --target quest2-v71
 ```
 

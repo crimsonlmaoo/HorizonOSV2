@@ -5,6 +5,11 @@ HZOS is a clean-room, AOSP/LineageOS 21-based operating system project for the *
 headset over a **one-shot DSU + temporary `fastboot boot`** flow — no permanent partitions are
 flashed.
 
+> **Forking this into your own custom Quest 2 OS?** Start with
+> [FORK_TEMPLATE.md](FORK_TEMPLATE.md) (architecture, safety invariants, bring-up order, fork and
+> Git checklist) and [AGENTS.md](AGENTS.md) (rules for LLM agents). Copy the template to a
+> local-only, gitignored `fork.md` and fill in your own headset and workspace details.
+
 > **TL;DR:** real Horizon OS v71 UI (Library, Navigator dock, Settings) is running inside a
 > standalone OpenXR shell on a Quest 2, with 6DoF head tracking, a gaze cursor, Volume Down
 > click/hold/double-tap, and a real XR window manager: apps open as separate movable XR windows
@@ -147,6 +152,7 @@ sh /data/local/tmp/hzxr/tools/hzxr.sh stop           # stop XR, restore v71 daem
 - **Radios / connectivity**: [docs/WIFI_BLUETOOTH.md](docs/WIFI_BLUETOOTH.md) · [tools/diag_wifi_bt.sh](tools/diag_wifi_bt.sh)
 - **Boot / system**: [docs/KERNEL_BOOT.md](docs/KERNEL_BOOT.md) · [docs/IMAGE_SURGERY.md](docs/IMAGE_SURGERY.md) · [docs/ANDROID_BUILD.md](docs/ANDROID_BUILD.md) · [docs/LEGACY_GSI_PORT.md](docs/LEGACY_GSI_PORT.md)
 - **Project tracking**: [docs/WORKSTREAMS.md](docs/WORKSTREAMS.md) (chronological device-round log) · [docs/ROADMAP.md](docs/ROADMAP.md)
+- **Forking / agents**: [FORK_TEMPLATE.md](FORK_TEMPLATE.md) (reusable custom-OS template + Git guide) · [AGENTS.md](AGENTS.md) (agent rules, safety invariants, ownership/workflow)
 
 ---
 
@@ -156,5 +162,6 @@ sh /data/local/tmp/hzxr/tools/hzxr.sh stop           # stop XR, restore v71 daem
   copied or committed; reference archives are local-only under ignored `artifacts/`.
 - UI assets and panel APKs come from the documented v71 OTA build and are validated by pinned
   SHA-256 checks in the staging scripts.
-- `src/fork.md` and local notes are intentionally not tracked; see the repository checks in
-  `hzos.py validate`.
+- Local handoff briefs (`fork.md`, `src/fork.md`) and local notes are intentionally not tracked;
+  see the repository checks in `hzos.py validate`. The tracked, reusable version is
+  [FORK_TEMPLATE.md](FORK_TEMPLATE.md), and agent rules live in [AGENTS.md](AGENTS.md).

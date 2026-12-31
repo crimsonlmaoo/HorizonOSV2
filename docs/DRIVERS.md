@@ -6,7 +6,7 @@ performed. Inputs were read from `H:\Quest2_Research\vendor_ko`, the stock `vend
 
 ## Reproduce the inventory
 
-From `H:\HZOSV2`:
+From `H:\CustomOSQuest2`:
 
 ```powershell
 python -u -X utf8 drivers\inventory_modules.py
