@@ -101,5 +101,17 @@ class StageTest(unittest.TestCase):
             elfpatch.suffix((LIB / "log.so").read_bytes(), "not-there.so")
 
 
+class SecondaryDisplayFeatureTests(unittest.TestCase):
+    """The HZOS XR shell launches XrShellActivity on FlatXr's VirtualDisplay via setLaunchDisplayId()."""
+
+    def test_stage_carries_the_feature_xml_and_install_links_it(self):
+        self.assertIn("android.software.activities_on_secondary_displays",
+                      (XR / "stage.py").read_text(encoding="utf-8"))
+        script = (XR / "scripts" / "hzxr.sh").read_text(encoding="utf-8")
+        self.assertIn("system_etc_permissions/android.software.activities_on_secondary_displays.xml", script)
+        self.assertIn("/data/local/hzos/multidisplay.xml", script)
+        self.assertIn("ln -s /data/local/hzos/multidisplay.xml", script)
+
+
 if __name__ == "__main__":
     unittest.main()

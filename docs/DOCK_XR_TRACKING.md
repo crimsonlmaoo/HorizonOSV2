@@ -9,6 +9,12 @@ even when their activity does not declare an Android launcher category. HZOS sam
 Windows remain included through their launcher activities or `SHELL_MAIN` services. Unknown Sources
 continues to use v71's PackageManager scan.
 
+> Update (XR shell): the **HZOS XR** pill now launches FlatXr in **shell** mode
+> (`world=true` + `shell=true`), which renders HZOS Shell + the v71 dock + Library as a
+> world-locked stereo panel in the OpenXR compositor instead of the 3-card test card. The
+> Library's `HZOS Flat XR` tile still opens the world-locked test cards. See
+> `docs/XR_SHELL.md`.
+
 HZOS Shell adds a small **HZOS XR** shortcut centered just above the visible v71 dock crop. It is
 shown in both eye panes only while the real Anytime dock is visible. Its position follows the dock's
 reported crop and keeps an 8 dp gap, so it does not cover the v71 bar or its data-dependent pinned

@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.hzos.flatxr"
     android:versionCode="1" android:versionName="0.1">
     <uses-permission android:name="com.oculus.permission.READ_SETTINGS" />
+    <!-- XR shell mode creates a trusted public VirtualDisplay so org.hzos.shell can be launched onto it;
+         signature permission, granted because this APK is signed with the platform key. -->
+    <uses-permission android:name="android.permission.ADD_TRUSTED_DISPLAY" />
     <!-- Oculus MemoryBrokerService only hands out the HEAD/HAND_TRACKER shared-memory regions to callers that
          hold the runtime/background tracking permissions (the runtime service itself requests all of these).
          HzosXrPermissions.apk declares them as signature permissions and this APK uses the same platform key. -->
@@ -16,6 +19,8 @@
     <uses-permission android:name="com.oculus.permission.EYE_TRACKING" />
     <queries>
         <package android:name="com.oculus.systemdriver" />
+        <!-- HZOS XR shell mode launches org.hzos.shell/.XrShellActivity on its VirtualDisplay. -->
+        <package android:name="org.hzos.shell" />
     </queries>
     <uses-feature android:name="android.hardware.vr.headtracking" android:required="false" />
     <application android:label="HZOS Flat XR" android:extractNativeLibs="false" android:debuggable="true">

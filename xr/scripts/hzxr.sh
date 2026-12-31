@@ -7,7 +7,7 @@
 #   uninstall   remove exactly those files
 #   check       is every prerequisite in place?
 #   start       swap in the v2.10 daemons and start the runtime service
-#   client [desktop]   start the OpenXR client
+#   client [desktop|world|shell]  start the OpenXR client (shell: HZOS Shell + dock in XR, world-locked)
 #   status      processes, binder names, compositor layers
 #   stop        stop the XR side and restore the v71 daemons
 #   apex        optional: mount the stock com.meta.xr payload at /apex/com.meta.xr
@@ -113,6 +113,27 @@ install)
         [ -f "$file" ] && copy "$file" "/system/etc/init/$(basename "$file")" 0644
     done
     restorecon /system/etc/init/hzxr_memorybroker.rc 2>/dev/null
+    # Lineage's GSI ships no android.software.activities_on_secondary_displays feature XML, so
+    # ActivityTaskManagerService.mSupportsMultiDisplay is false and ActivityOptions.setLaunchDisplayId()
+    # is rerouted to display 0. The HZOS XR shell needs org.hzos.shell/.XrShellActivity on FlatXr's
+    # VirtualDisplay. The system ext4 image has no free data blocks (copied files become 0 bytes), so
+    # keep the XML on /data and point a fast (inline) symlink at it. Takes effect after a reboot.
+    perm=/system/etc/permissions/android.software.activities_on_secondary_displays.xml
+    feature="$HERE/system_etc_permissions/android.software.activities_on_secondary_displays.xml"
+    if [ -f "$feature" ]; then
+        mkdir -p /data/local/hzos
+        cp "$feature" /data/local/hzos/multidisplay.xml
+        chmod 0644 /data/local/hzos/multidisplay.xml
+        if [ ! -L "$perm" ] && [ -s "$perm" ]; then
+            echo "kept existing $perm"
+        elif [ ! -L "$perm" ] || [ "$(readlink "$perm")" != /data/local/hzos/multidisplay.xml ]; then
+            rm -f "$perm"
+            mkdir -p /system/etc/permissions
+            ln -s /data/local/hzos/multidisplay.xml "$perm"
+        fi
+        restorecon "$perm" 2>/dev/null
+        echo "secondary-display feature: $perm -> /data/local/hzos/multidisplay.xml (reboot to apply)"
+    fi
     # The stock linker is patched to read system_ext's public.libraries-{meta,oculus}.txt; the GSI's bionic
     # only reads the standard /system/etc/public.libraries.txt. Without this block a data app (FlatXr ->
     # libopenxr_forwardloader.so -> OsSdkLoader) cannot dlopen libossdk.oculus.so / libripcmanager.oculus.so
@@ -280,6 +301,9 @@ client)
     elif [ "$2" = world ]; then
         # test card anchored in LOCAL space (three quads at different depths) + head pose logging: 6DoF check
         am start -n com.hzos.flatxr/.FlatXrActivity --ez world true
+    elif [ "$2" = shell ]; then
+        # HZOS XR Shell: HZOS Shell + real v71 dock on a world-locked panel (LOCAL space) via the OpenXR compositor
+        am start -n com.hzos.flatxr/.FlatXrActivity --ez shell true
     else
         am start -n com.hzos.flatxr/.FlatXrActivity
     fi

@@ -193,6 +193,15 @@ def build_libs():
     # head-tracker clients (runtime / OpenXR apps) get null regions (getHeadTrackerState() always invalid).
     write(STAGE / "system_etc/init/hzxr_memorybroker.rc",
           (HERE / "init/hzxr_memorybroker.rc").read_bytes().replace(b"\r\n", b"\n"))
+    # Lineage's GSI ships no android.software.activities_on_secondary_displays feature XML, so
+    # ActivityTaskManagerService.mSupportsMultiDisplay is false and ActivityOptions.setLaunchDisplayId()
+    # is rerouted to the default display. The HZOS XR shell needs org.hzos.shell/.XrShellActivity on
+    # FlatXr's VirtualDisplay. The system ext4 image has no free data blocks (a copied file becomes 0
+    # bytes), so hzxr.sh install keeps this XML under /data and symlinks the permissions entry to it.
+    write(STAGE / "system_etc_permissions/android.software.activities_on_secondary_displays.xml",
+          b'<?xml version="1.0" encoding="utf-8"?>\n<permissions>\n'
+          b'    <feature name="android.software.activities_on_secondary_displays" />\n'
+          b'</permissions>\n')
 
     public = []
     for name in ("public.libraries-meta.txt", "public.libraries-oculus.txt"):

@@ -22,6 +22,7 @@ import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -45,8 +46,12 @@ import java.util.List;
  *
  * The headset's 3664x1920 panel feeds the left lens from its left half and the right lens from its
  * right half, so everything is shown once per half. An ordinary display gets one pane.
+ *
+ * {@link XrShellActivity} runs on the XR client's virtual display instead (a world-locked panel in the
+ * OpenXR compositor), so on a non-default display the XR shortcut pill is hidden and the dock launches
+ * FlatXr in shell mode.
  */
-public final class ShellActivity extends Activity implements PanelSession.Listener {
+public class ShellActivity extends Activity implements PanelSession.Listener {
     /** Opens a v71 route, for example from the Navigator bar. Extras: "route" and optional "uri". */
     public static final String ACTION_OPEN_ROUTE = "org.hzos.shell.action.OPEN_ROUTE";
 
@@ -105,6 +110,10 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
     private V71Panel failedOverlay;
     private boolean started;
     private boolean resumed;
+    /** True when this instance runs on the XR client's virtual display (XrShellActivity). */
+    private boolean xrHost;
+    /** One-shot: the dock's XR pill wants FlatXr started in shell mode rather than world test-card mode. */
+    private boolean launchXrShell;
     private Runnable anytimeFrameTimeout;
 
     private final Runnable startLibrary = () -> startLibrary("");
@@ -119,6 +128,7 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setImmersiveMode();
         sounds = new UiSounds(this);
+        xrHost = getWindowManager().getDefaultDisplay().getDisplayId() != Display.DEFAULT_DISPLAY;
 
         // The activity is always immersive, so the whole display counts, system bars included.
         DisplayMetrics display = new DisplayMetrics();
@@ -142,7 +152,7 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
         root.addView(keyboard, new FrameLayout.LayoutParams(1, 1));
         setContentView(root);
         Log.i(TAG, "panes=" + paneCount + " display=" + width + "x" + height + " panel=" + panelBounds
-                + " dpi=" + densityDpi);
+                + " dpi=" + densityDpi + (xrHost ? " xrHost=" + getWindowManager().getDefaultDisplay().getDisplayId() : ""));
 
         render();
         handler.postDelayed(startLibrary, requestNightMode() ? 500L : 0L);
@@ -472,6 +482,10 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
         }
         if (target.equals(FLAT_XR_PACKAGE) || FLAT_XR_ACTIVITY.equals(component)) {
             intent.putExtra("world", true);
+            if (launchXrShell) {
+                intent.putExtra("shell", true);
+                Log.i(TAG, "launching HZOS Flat XR in XR shell mode (shell=true)");
+            }
             Log.i(TAG, "launching HZOS Flat XR with world=true");
         }
         if (!start(intent)) showNotice(target + " cannot be opened on this image.");
@@ -479,8 +493,13 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
 
     /** Send the same component launch shape as the v71 panel, then let Shell route it normally. */
     private void launchFlatXrFromDock() {
-        launch("{\"componentName\":\"" + FLAT_XR_ACTIVITY.flattenToShortString()
-                + "\",\"uri\":\"\"}");
+        launchXrShell = true;
+        try {
+            launch("{\"componentName\":\"" + FLAT_XR_ACTIVITY.flattenToShortString()
+                    + "\",\"uri\":\"\"}");
+        } finally {
+            launchXrShell = false;
+        }
     }
 
     private boolean start(Intent intent) {
@@ -633,7 +652,8 @@ public final class ShellActivity extends Activity implements PanelSession.Listen
             boolean dockReady = anytime != null && anytime.isVisible();
             pane.dock.setSession(dockReady ? anytime : null);
             pane.switcher.setVisibility(dockReady ? View.GONE : View.VISIBLE);
-            pane.xrShortcut.setVisibility(dockReady ? View.VISIBLE : View.GONE);
+            // Hidden when Shell already runs in XR (virtual display): no nested shell from the dock.
+            pane.xrShortcut.setVisibility(dockReady && !xrHost ? View.VISIBLE : View.GONE);
             if (dockReady) positionDockShortcut(pane);
             pane.cardTitle.setText(title);
             pane.cardText.setText(detail);

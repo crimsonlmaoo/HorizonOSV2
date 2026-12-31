@@ -158,6 +158,13 @@ moving the head shows stereo parallax and room-relative motion. Every 300 frames
 While the headset is unworn the runtime reports `flags=0x0` (pose not valid) and identity; this log is the direct check
 of whether 6DoF head tracking reaches an OpenXR client once the headset is worn.
 
+`adb shell sh $S client shell` starts **HZOS XR Shell** instead: one world-locked 16:9
+quad (1.9 x 1.07 m, 1.8 m ahead in LOCAL space) whose surface is filled by an Android
+VirtualDisplay hosting `org.hzos.shell/.XrShellActivity` (HZOS Shell + the real v71
+Navigator dock + Library). It needs the secondary-display feature XML installed and a
+reboot; see `docs/XR_SHELL.md` for the full data path, the required
+`android.software.activities_on_secondary_displays` feature, and verification logs.
+
 ### Test 5: Android on the head-locked screen
 
 ```powershell

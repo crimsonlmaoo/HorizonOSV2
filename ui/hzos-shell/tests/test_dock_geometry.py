@@ -69,6 +69,41 @@ class DockGeometryHarness {
         self.assertIn('Log.i(TAG, "launching HZOS Flat XR with world=true")', source)
         self.assertIn("positionDockShortcut(pane)", source)
 
+    def test_xr_shell_hosts_shell_on_virtual_display_and_hides_nested_pill(self):
+        src = SHELL / "src" / "org" / "hzos" / "shell"
+        shell = (src / "ShellActivity.java").read_text(encoding="utf-8")
+        xr_shell = (src / "XrShellActivity.java").read_text(encoding="utf-8")
+        manifest = (SHELL / "AndroidManifest.xml").read_text(encoding="utf-8")
+        host = (SHELL.parents[1] / "xr" / "flatxr" / "FlatXrActivity.java").read_text(encoding="utf-8")
+        client = (SHELL.parents[1] / "xr" / "flatxr" / "flatxr.cpp").read_text(encoding="utf-8")
+        script = (SHELL.parents[1] / "xr" / "scripts" / "hzxr.sh").read_text(encoding="utf-8")
+        self.assertIn("public class ShellActivity extends Activity", shell)
+        self.assertIn("public final class XrShellActivity extends ShellActivity", xr_shell)
+        self.assertIn('android:name=".XrShellActivity"', manifest)
+        self.assertIn("xrHost", shell)
+        self.assertIn("dockReady && !xrHost ? View.VISIBLE : View.GONE", shell)
+        self.assertIn('intent.putExtra("shell", true)', shell)
+        self.assertIn("launching HZOS Flat XR in XR shell mode (shell=true)", shell)
+        # FlatXr: shell extra -> nativeStart(..., shell), PUBLIC-only display, launch XrShellActivity on it.
+        self.assertIn('getBooleanExtra("shell", false)', host)
+        self.assertIn("nativeStart(library, getIntent().getBooleanExtra(\"desktop\", false), world, shell)", host)
+        self.assertIn("VIRTUAL_DISPLAY_FLAG_TRUSTED = 1 << 10", host)
+        self.assertIn("if (shell) flags |= VIRTUAL_DISPLAY_FLAG_TRUSTED;", host)
+        self.assertIn('new ComponentName(SHELL_PACKAGE, SHELL_ACTIVITY)', host)
+        self.assertIn("options.setLaunchDisplayId(displayId)", host)
+        # flatxr.cpp: shell uses the surface-backed swapchain and a single world-locked LOCAL quad.
+        self.assertIn("jboolean shell)", client)
+        self.assertIn("g.world = world || shell", client)
+        self.assertIn("if (g.shell) {", client)
+        self.assertIn("XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME", client)
+        self.assertIn('elif [ "$2" = shell ]', script)
+        self.assertIn("--ez shell true", script)
+        # Secondary-display feature: needed for ActivityOptions.setLaunchDisplayId() (VR shell display).
+        self.assertIn("android.software.activities_on_secondary_displays", script)
+        self.assertIn("/data/local/hzos/multidisplay.xml", script)
+        self.assertIn("android.software.activities_on_secondary_displays", (SHELL.parents[1] / "xr" / "stage.py").read_text(
+            encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

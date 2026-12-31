@@ -31,6 +31,7 @@ struct App {
     char runtime[1024];
     bool desktop;
     bool world; // test card anchored in LOCAL space (6DoF) instead of head-locked VIEW space
+    bool shell; // HZOS XR Shell: Android surface swapchain showing HZOS Shell on a world-locked panel (LOCAL)
     pthread_t thread;
     volatile bool stop;
     bool running;
@@ -137,13 +138,14 @@ bool createInstance() {
     if (!listed) {
         // This runtime's enumerate call reports nothing before the instance exists; the GLES path is core to it.
         hasGles = true;
-        hasSwapchain = g.desktop;
+        hasSwapchain = g.desktop || g.shell;
     }
     const char* extensions[3];
     uint32_t extensionCount = 0;
     if (hasCreateInstance) extensions[extensionCount++] = XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME;
     if (hasGles) extensions[extensionCount++] = XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME;
-    if (g.desktop && hasSwapchain) extensions[extensionCount++] = XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME;
+    if ((g.desktop || g.shell) && hasSwapchain)
+        extensions[extensionCount++] = XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME;
     LOGI("enabling %u extensions (create_instance=%d gles=%d swapchain=%d)", extensionCount, hasCreateInstance,
          hasGles, hasSwapchain);
     XrInstanceCreateInfoAndroidKHR android{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
@@ -212,7 +214,8 @@ bool createSession(JNIEnv* env) {
     XrSwapchainCreateInfo chain{XR_TYPE_SWAPCHAIN_CREATE_INFO};
     chain.width = kWidth;
     chain.height = kHeight;
-    if (g.desktop) {
+    if (g.desktop || g.shell) {
+        // Surface-backed composition layer: Android (SurfaceFlinger / VirtualDisplay) fills the swapchain images.
         jobject surface = nullptr;
         if (!check(XR(xrCreateSwapchainAndroidSurfaceKHR)(g.session, &chain, &g.swapchain, &surface),
                    "xrCreateSwapchainAndroidSurfaceKHR"))
@@ -297,7 +300,7 @@ bool renderFrame(long frame) {
     XrResult result = waitFrame(g.session, nullptr, &state);
     if (XR_SUCCEEDED(result)) result = beginFrame(g.session, nullptr);
     if (XR_FAILED(result)) return check(result, "xrWaitFrame/xrBeginFrame");
-    if (!g.desktop && state.shouldRender) {
+    if (!g.desktop && !g.shell && state.shouldRender) {
         uint32_t image = 0;
         XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
         if (XR_SUCCEEDED(acquire(g.swapchain, nullptr, &image)) && XR_SUCCEEDED(waitImage(g.swapchain, &wait))) {
@@ -310,7 +313,19 @@ bool renderFrame(long frame) {
     XrCompositionLayerQuad quads[3] = {};
     for (int i = 0; i < 3; ++i) quads[i].type = XR_TYPE_COMPOSITION_LAYER_QUAD;
     int quadCount = 1;
-    if (g.world && !g.desktop) {
+    if (g.shell) {
+        // HZOS XR Shell: the HZOS Shell + v71 dock (drawn by an Android VirtualDisplay into the swapchain surface)
+        // as one world-locked 16:9 panel 1.8 m in front of the user's start pose (g.view is LOCAL for shell mode).
+        const float kDistance = 1.8f;
+        const float kWidthMeters = 1.9f;
+        quads[0].space = g.view;
+        quads[0].eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        quads[0].subImage.swapchain = g.swapchain;
+        quads[0].subImage.imageRect.extent = {kWidth, kHeight};
+        quads[0].pose.orientation.w = 1;
+        quads[0].pose.position = {0.0f, 0.0f, -kDistance};
+        quads[0].size = {kWidthMeters, kWidthMeters * (float)kHeight / (float)kWidth};
+    } else if (g.world && !g.desktop) {
         struct Placement { float x, y, z, yawDeg, w, h; };
         const Placement places[3] = {
             {0.0f, 0.0f, -2.4f, 0.0f, 2.4f, 1.35f},     // straight ahead, 2.4 m
@@ -350,6 +365,7 @@ bool renderFrame(long frame) {
     result = endFrame(g.session, &end);
     if (frame % 300 == 0) {
         LOGI("frame %ld, shouldRender=%d, xrEndFrame=%d, quads=%d", frame, state.shouldRender, result, quadCount);
+        if (g.shell) LOGI("XR shell panel: LOCAL pose (0, 0, -1.8) size 1.9x1.07 m");
         if (g.world) {
             static auto locate = XR(xrLocateSpace);
             XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
@@ -388,12 +404,14 @@ void* run(void*) {
 
 extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeStart(JNIEnv* env, jobject activity,
                                                                                  jstring runtime, jboolean desktop,
-                                                                                 jboolean world) {
+                                                                                 jboolean world, jboolean shell) {
     if (g.running) return;
     env->GetJavaVM(&g.vm);
     g.activity = env->NewGlobalRef(activity);
     g.desktop = desktop;
-    g.world = world;
+    g.shell = shell;
+    g.world = world || shell; // shell mode is always a LOCAL-space (world-locked) panel
+    LOGI("nativeStart desktop=%d world=%d shell=%d", desktop, world, shell);
     const char* path = env->GetStringUTFChars(runtime, nullptr);
     snprintf(g.runtime, sizeof(g.runtime), "%s", path);
     env->ReleaseStringUTFChars(runtime, path);

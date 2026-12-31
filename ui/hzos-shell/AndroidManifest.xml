@@ -72,5 +72,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <!-- Hosted by com.hzos.flatxr on its OpenXR surface-backed VirtualDisplay (HZOS XR shell). Not a HOME. -->
+        <activity
+            android:name=".XrShellActivity"
+            android:configChanges="density|fontScale|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:exported="true"
+            android:launchMode="standard"
+            android:screenOrientation="landscape"
+            android:windowSoftInputMode="adjustNothing|stateHidden" />
     </application>
 </manifest>
