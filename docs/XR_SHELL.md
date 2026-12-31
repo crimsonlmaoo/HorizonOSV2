@@ -28,10 +28,19 @@ v2.10 VrRuntimeService compositor -> both eyes (stereo, world-locked)
   from the HZOS Shell dock pill). `flatxr.cpp` enables
   `XR_KHR_android_surface_swapchain` (this runtime enumerates it: `swapchain=1`),
   creates the surface-backed swapchain exactly like desktop mode, and submits **one**
-  quad from `onQuadSurface`. In shell mode the reference space is `LOCAL` (origin = head
-  pose at session start, -Z forward, +Y up) and the quad is at `(0, 0, -1.8)` m,
-  1.9 m wide, 16:9 (1.9 x 1.06875 m). `g.world = world || shell`, so the 6DoF head-pose
-  log `head pose in LOCAL ...` is emitted every 300 frames too.
+  quad from `onQuadSurface`. In shell mode the reference space is `LOCAL` (-Z forward,
+  +Y up) and the quad is 1.9 m wide, 16:9 (1.9 x 1.06875 m). `g.world = world || shell`,
+  so the 6DoF head-pose log `head pose in LOCAL ...` is emitted every 300 frames too.
+  This runtime's `LOCAL` space is **not** reset per session (the pose at frame 0 was
+  already rotated ~110 deg / offset 16 cm from identity after a runtime that started on
+  a desk), so the panel is not placed at a fixed LOCAL spot: on the first frame with a
+  valid head pose, `flatxr.cpp` reads the head pose in `LOCAL` via
+  `xrLocateSpace(headSpace, view, predictedDisplayTime)`, takes its yaw only, and
+  world-locks the upright quad 1.8 m directly ahead at eye level
+  (`pos = head + (-sin yaw, 0, -cos yaw) * 1.8`, `quat = yaw about +Y`). Launched from
+  the dock while wearing the headset, the panel therefore opens straight in front of the
+  viewer and then stays fixed in the room; log line
+  `XR shell anchored 1.8 m ahead: head=(...) yaw=.. deg pos=(...)`.
 - `FlatXrActivity.onQuadSurface` creates `VirtualDisplay "HZOS XR shell"` with flags
   `PUBLIC | OWN_CONTENT_ONLY | TRUSTED` (`TRUSTED` = `1 << 10`, system API). It then starts
   `org.hzos.shell/.XrShellActivity` on that display with
@@ -108,8 +117,9 @@ Both entry points were verified on the booted GSI with the v2.10 runtime running
    - `HzosShell`: `LIBRARY configure ... layerVisibility #main 1`, `loading complete`;
      `ANYTIME configure ... layerVisibility #main 1` (real v71 Library + Navigator dock)
    - `FlatXr: session state 5` (focused), `frame 0, shouldRender=1, xrEndFrame=0, quads=1`,
-     `XR shell panel: LOCAL pose (0, 0, -1.8) size 1.9x1.07 m`,
-     `head pose in LOCAL: result=0 flags=0x7 pos=(...) quat=(...)`
+     `head pose in LOCAL: result=0 flags=0x7 pos=(...) quat=(...)`,
+     `XR shell anchored 1.8 m ahead: head=(...) yaw=.. deg pos=(...)`,
+     `XR shell panel: LOCAL pos=(...) quat=(...) size 1.9x1.07 m`
    - `dumpsys activity activities`: `Display #6` top resumed
      `org.hzos.shell/.XrShellActivity t266`; `Display #0` top `com.hzos.flatxr/.FlatXrActivity`.
    - `mWakefulness=Awake` (`svc power stayon true` while viewing).
@@ -121,10 +131,10 @@ Both entry points were verified on the booted GSI with the v2.10 runtime running
    - `virtual display id: 11 (shell)`, `launched ... on display 11`, `panes=1 ...
      xrHost=11`, frames/quads as above, session focused, `mWakefulness=Awake`.
 
-Known limits: the panel is world-locked at the LOCAL origin = head pose when the
-session starts, so it is centred in front of the viewer when launched from the dock
-while wearing the headset (an `am start` while the headset rests on a desk anchors it
-to the desk orientation). The XR quad has no input pipeline yet (Android touches are
-not injected from OpenXR/controller rays), and exiting FlatXr still leaves the runtime
-presentation window black until `hzxr.sh stop; hzxr.sh start`. Hand tracking and
-controllers remain as documented in `docs/HAND_TRACKING_VROS.md`.
+Known limits: the panel anchors on the first valid head pose after the session opens,
+so it is centred in front of the viewer when launched from the dock while wearing the
+headset (an `am start` while the headset rests on a desk anchors it to the desk
+orientation; relaunch while wearing it to re-centre). The XR quad has no input pipeline
+yet (Android touches are not injected from OpenXR/controller rays), and exiting FlatXr
+still leaves the runtime presentation window black until `hzxr.sh stop; hzxr.sh start`.
+Hand tracking and controllers remain as documented in `docs/HAND_TRACKING_VROS.md`.

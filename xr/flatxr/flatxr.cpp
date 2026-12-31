@@ -41,6 +41,8 @@ struct App {
     XrSession session;
     XrSpace view;
     XrSpace headSpace; // VIEW space, only created in world mode so the head pose can be logged in LOCAL space
+    bool shellAnchored; // shell panel pose fixed in LOCAL space on the first valid head pose
+    XrPosef shellPose;  // where the HZOS XR shell quad is world-locked (LOCAL space)
     XrSwapchain swapchain;
     XrSwapchainImageOpenGLESKHR images[8];
     GLuint framebuffer;
@@ -300,6 +302,32 @@ bool renderFrame(long frame) {
     XrResult result = waitFrame(g.session, nullptr, &state);
     if (XR_SUCCEEDED(result)) result = beginFrame(g.session, nullptr);
     if (XR_FAILED(result)) return check(result, "xrWaitFrame/xrBeginFrame");
+    if (g.shell && !g.shellAnchored) {
+        // This runtime's LOCAL space is not reset per session, so the panel is not put at a fixed LOCAL
+        // spot. On the first valid head pose, face it upright and world-lock it 1.8 m directly ahead of
+        // the wearer at eye level: straight in front when launched from the dock while being worn.
+        static auto locateHead = XR(xrLocateSpace);
+        XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
+        const XrSpaceLocationFlags kPoseValid =
+            XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+        if (locateHead && XR_SUCCEEDED(locateHead(g.headSpace, g.view, state.predictedDisplayTime, &head)) &&
+            (head.locationFlags & kPoseValid) == kPoseValid) {
+            const float x = head.pose.orientation.x, y = head.pose.orientation.y, z = head.pose.orientation.z,
+                        w = head.pose.orientation.w;
+            // Forward vector of the head quaternion, flattened to heading (yaw about +Y).
+            const float forwardX = -2.0f * (x * z + w * y);
+            const float forwardZ = 2.0f * (x * x + y * y) - 1.0f;
+            const float yaw = atan2f(-forwardX, -forwardZ);
+            const float kDistance = 1.8f;
+            g.shellPose.orientation = {0.0f, sinf(yaw * 0.5f), 0.0f, cosf(yaw * 0.5f)};
+            g.shellPose.position = {head.pose.position.x - sinf(yaw) * kDistance, head.pose.position.y,
+                                    head.pose.position.z - cosf(yaw) * kDistance};
+            g.shellAnchored = true;
+            LOGI("XR shell anchored 1.8 m ahead: head=(%.3f, %.3f, %.3f) yaw=%.1f deg pos=(%.3f, %.3f, %.3f)",
+                 head.pose.position.x, head.pose.position.y, head.pose.position.z, yaw * 57.29578f,
+                 g.shellPose.position.x, g.shellPose.position.y, g.shellPose.position.z);
+        }
+    }
     if (!g.desktop && !g.shell && state.shouldRender) {
         uint32_t image = 0;
         XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
@@ -315,15 +343,13 @@ bool renderFrame(long frame) {
     int quadCount = 1;
     if (g.shell) {
         // HZOS XR Shell: the HZOS Shell + v71 dock (drawn by an Android VirtualDisplay into the swapchain surface)
-        // as one world-locked 16:9 panel 1.8 m in front of the user's start pose (g.view is LOCAL for shell mode).
-        const float kDistance = 1.8f;
+        // as one world-locked 16:9 panel 1.8 m ahead of the head pose when the session opened (g.view is LOCAL).
         const float kWidthMeters = 1.9f;
         quads[0].space = g.view;
         quads[0].eyeVisibility = XR_EYE_VISIBILITY_BOTH;
         quads[0].subImage.swapchain = g.swapchain;
         quads[0].subImage.imageRect.extent = {kWidth, kHeight};
-        quads[0].pose.orientation.w = 1;
-        quads[0].pose.position = {0.0f, 0.0f, -kDistance};
+        quads[0].pose = g.shellPose;
         quads[0].size = {kWidthMeters, kWidthMeters * (float)kHeight / (float)kWidth};
     } else if (g.world && !g.desktop) {
         struct Placement { float x, y, z, yawDeg, w, h; };
@@ -365,7 +391,11 @@ bool renderFrame(long frame) {
     result = endFrame(g.session, &end);
     if (frame % 300 == 0) {
         LOGI("frame %ld, shouldRender=%d, xrEndFrame=%d, quads=%d", frame, state.shouldRender, result, quadCount);
-        if (g.shell) LOGI("XR shell panel: LOCAL pose (0, 0, -1.8) size 1.9x1.07 m");
+        if (g.shell)
+            LOGI("XR shell panel: LOCAL pos=(%.2f, %.2f, %.2f) quat=(%.3f, %.3f, %.3f, %.3f) size 1.9x1.07 m",
+                 g.shellPose.position.x, g.shellPose.position.y, g.shellPose.position.z,
+                 g.shellPose.orientation.x, g.shellPose.orientation.y, g.shellPose.orientation.z,
+                 g.shellPose.orientation.w);
         if (g.world) {
             static auto locate = XR(xrLocateSpace);
             XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
@@ -411,6 +441,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeStar
     g.desktop = desktop;
     g.shell = shell;
     g.world = world || shell; // shell mode is always a LOCAL-space (world-locked) panel
+    g.shellAnchored = false;
+    g.shellPose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+    g.shellPose.position = {0.0f, 0.0f, -1.8f}; // fallback until the first valid head pose anchors it
     LOGI("nativeStart desktop=%d world=%d shell=%d", desktop, world, shell);
     const char* path = env->GetStringUTFChars(runtime, nullptr);
     snprintf(g.runtime, sizeof(g.runtime), "%s", path);

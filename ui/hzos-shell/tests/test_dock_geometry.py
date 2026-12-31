@@ -96,6 +96,10 @@ class DockGeometryHarness {
         self.assertIn("g.world = world || shell", client)
         self.assertIn("if (g.shell) {", client)
         self.assertIn("XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME", client)
+        # Shell panel is anchored upright 1.8 m ahead of the first valid head pose (runtime LOCAL persists).
+        self.assertIn("if (g.shell && !g.shellAnchored)", client)
+        self.assertIn("XR shell anchored 1.8 m ahead", client)
+        self.assertIn("quads[0].pose = g.shellPose;", client)
         self.assertIn('elif [ "$2" = shell ]', script)
         self.assertIn("--ez shell true", script)
         # Secondary-display feature: needed for ActivityOptions.setLaunchDisplayId() (VR shell display).
