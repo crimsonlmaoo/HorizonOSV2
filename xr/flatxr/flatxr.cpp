@@ -62,6 +62,16 @@ void widgetGeometry(int widget, int* x, int* y, int* w, int* h, int* titleY1) {
     }
 }
 
+// Fallback widget poses until the first roughly level head pose anchors them in front of the wearer.
+void initWidgetDefaults(Widget* widgets) {
+    for (int i = 0; i < 2; ++i) {
+        widgets[i].pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+        widgets[i].widthM = i == 0 ? kPanelWidthM : kDockWidthM;
+        widgets[i].heightM = i == 0 ? kPanelHeightM : kDockHeightM;
+        widgets[i].pose.position = {0.0f, i == 0 ? 0.02f : -0.683f, -1.8f};
+    }
+}
+
 struct App {
     JavaVM* vm;
     jobject activity;
@@ -530,7 +540,7 @@ void updateShellCursor(bool headValid, const XrPosef& head) {
         }
         return;
     }
-    if (!headValid || !g.shellAnchored) return;
+    if (!headValid) return;
     float ox, oy, oz, dx, dy, dz;
     headRay(head, &ox, &oy, &oz, &dx, &dy, &dz);
     int best = -1;
@@ -775,33 +785,37 @@ bool renderFrame(long frame) {
             (head.locationFlags & kPoseValid) == kPoseValid;
         if (headValid && !g.shellAnchored) {
             // This runtime's LOCAL space is not reset per session, so the widgets are not put at fixed LOCAL
-            // spots. On the first valid head pose, face both upright 1.8 m ahead at the wearer's yaw: the v71
-            // shell panel centred slightly above eye level and the dock bar below it. Both can be grabbed by
-            // their title strip afterwards and moved in XR.
+            // spots. Anchor them on the first *roughly level* head pose: a headset resting face-down/up has a
+            // nearly vertical forward vector whose yaw is noise. Once the wearer looks ahead, face both
+            // widgets upright 1.8 m ahead at their yaw: panel slightly above eye level, dock below it. Both
+            // can be grabbed by their title strip afterwards and moved in XR.
             const float x = head.pose.orientation.x, y = head.pose.orientation.y, z = head.pose.orientation.z,
                         w = head.pose.orientation.w;
             const float forwardX = -2.0f * (x * z + w * y);
+            const float forwardY = 2.0f * (w * x - y * z);
             const float forwardZ = 2.0f * (x * x + y * y) - 1.0f;
-            const float yaw = atan2f(-forwardX, -forwardZ);
-            const float kDistance = 1.8f;
-            const XrQuaternionf orientation{0.0f, sinf(yaw * 0.5f), 0.0f, cosf(yaw * 0.5f)};
-            const float fx = -sinf(yaw), fz = -cosf(yaw);
-            const XrVector3f headPos = head.pose.position;
-            g.widgets[0].pose.orientation = orientation;
-            g.widgets[0].widthM = kPanelWidthM;
-            g.widgets[0].heightM = kPanelHeightM;
-            g.widgets[0].pose.position = {headPos.x + fx * kDistance, headPos.y + 0.02f,
-                                          headPos.z + fz * kDistance};
-            g.widgets[1].pose.orientation = orientation;
-            g.widgets[1].widthM = kDockWidthM;
-            g.widgets[1].heightM = kDockHeightM;
-            g.widgets[1].pose.position = {headPos.x + fx * kDistance, headPos.y - 0.683f,
-                                          headPos.z + fz * kDistance};
-            g.shellAnchored = true;
-            LOGI("XR shell anchored: panel pos=(%.3f, %.3f, %.3f) dock pos=(%.3f, %.3f, %.3f) yaw=%.1f deg",
-                 g.widgets[0].pose.position.x, g.widgets[0].pose.position.y, g.widgets[0].pose.position.z,
-                 g.widgets[1].pose.position.x, g.widgets[1].pose.position.y, g.widgets[1].pose.position.z,
-                 yaw * 57.29578f);
+            if (fabsf(forwardY) < 0.65f) {
+                const float yaw = atan2f(-forwardX, -forwardZ);
+                const float kDistance = 1.8f;
+                const XrQuaternionf orientation{0.0f, sinf(yaw * 0.5f), 0.0f, cosf(yaw * 0.5f)};
+                const float fx = -sinf(yaw), fz = -cosf(yaw);
+                const XrVector3f headPos = head.pose.position;
+                g.widgets[0].pose.orientation = orientation;
+                g.widgets[0].widthM = kPanelWidthM;
+                g.widgets[0].heightM = kPanelHeightM;
+                g.widgets[0].pose.position = {headPos.x + fx * kDistance, headPos.y + 0.02f,
+                                              headPos.z + fz * kDistance};
+                g.widgets[1].pose.orientation = orientation;
+                g.widgets[1].widthM = kDockWidthM;
+                g.widgets[1].heightM = kDockHeightM;
+                g.widgets[1].pose.position = {headPos.x + fx * kDistance, headPos.y - 0.683f,
+                                              headPos.z + fz * kDistance};
+                g.shellAnchored = true;
+                LOGI("XR shell anchored: panel pos=(%.3f, %.3f, %.3f) dock pos=(%.3f, %.3f, %.3f) yaw=%.1f deg",
+                     g.widgets[0].pose.position.x, g.widgets[0].pose.position.y, g.widgets[0].pose.position.z,
+                     g.widgets[1].pose.position.x, g.widgets[1].pose.position.y, g.widgets[1].pose.position.z,
+                     yaw * 57.29578f);
+            }
         }
         if (g.dragWidget >= 0) updateDrag(headValid, head.pose);
         updateShellCursor(headValid, head.pose);
@@ -952,6 +966,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeStar
     g.dragWidget = -1;
     g.cursorWidget = -1;
     g.cursorOnWidget = false;
+    initWidgetDefaults(g.widgets);
     LOGI("nativeStart desktop=%d world=%d shell=%d", desktop, world, shell);
     const char* path = env->GetStringUTFChars(runtime, nullptr);
     snprintf(g.runtime, sizeof(g.runtime), "%s", path);

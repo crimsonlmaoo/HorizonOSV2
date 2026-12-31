@@ -12,12 +12,15 @@ space, composited by the v2.10 OpenXR runtime's timewarp/compositor
 - **dock widget** — the real v71 Anytime dock bar (`y=927..1080`, full width) plus a
   FlatXr-drawn 26 px grab strip above it (`y=901..927`), 2.00 x 0.186 m.
 
-Each widget has its own pose in `LOCAL` space, is initially placed 1.8 m ahead of the
-launch head pose at eye height (panel centre +0.02 m, dock centre -0.683 m, so the dock
-floats below the panel), has true stereo parallax and stays world-locked while the head
-moves. Both are **movable in XR** by grabbing their title strip with Volume Down (see
-below); the v71 shell's canyon background is no longer shown as a flat 16:9 screen — only
-the widget sub-rects are sampled by the composition layers.
+Each widget has its own pose in `LOCAL` space. Once the head pose is roughly level
+(`|forward.y| < 0.65`; a headset resting face-down has a nearly vertical forward vector
+whose yaw is noise, so it stays on fallback poses `(0, 0.02, -1.8)` / `(0, -0.683, -1.8)`
+until then), both widgets are placed 1.8 m ahead of that pose at eye height (panel centre
++0.02 m, dock centre -0.683 m, so the dock floats below the panel). They have true
+stereo parallax and stay world-locked while the head moves. Both are **movable in XR** by
+grabbing their title strip with Volume Down (see below); the v71 shell's canyon
+background is no longer shown as a flat 16:9 screen — only the widget sub-rects are
+sampled by the composition layers.
 
 ## Data path
 
@@ -157,9 +160,11 @@ first token is a staged HZOS library); the device file was rewritten to 53 lines
   on display 17`, `HzosShell: panes=1 display=1920x1080 panel=Rect(313, 93 - 1606, 901)
   dpi=202 xrHost=17`, `xrCreateSwapchain: 0`, `shell GL renderer ready`, v71 Library
   `layerVisibility #main 1` + `loading complete`, AnytimeUI `layerVisibility #main 1`.
-- Spatial widgets: `XR shell anchored: panel pos=(-1.537, -0.056, 0.556) dock
-  pos=(-1.537, -0.759, 0.556) yaw=112.1 deg`; every-300-frame log
-  `XR shell widgets: panel pos=(...) size 1.70x1.12 m | dock pos=(...) size 2.00x0.19 m`.
+- Spatial widgets: when the headset was held level, `XR shell anchored: panel
+  pos=(-1.537, -0.056, 0.556) dock pos=(-1.537, -0.759, 0.556) yaw=112.1 deg`; while it
+  rests face-down (`forward.y = -1`) the anchor waits on the fallback poses above.
+  Every-300-frame log `XR shell widgets: panel pos=(...) size 1.70x1.12 m | dock
+  pos=(...) size 2.00x0.19 m`; `frame N shouldRender=1 xrEndFrame=0 quads=2`.
   Frame dump (`debug.hzos.xr.shell_dump=1`, `evidence/xr-shell-widgets-frame.png`) shows
   the panel with its dark title bar + grip pill and the dock bar with its title strip +
   grip pill. `XrCompositionLayerQuad`s sample the sub-rects

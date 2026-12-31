@@ -104,6 +104,8 @@ class DockGeometryHarness {
         self.assertIn("nativeSetShellTexture", client)
         # Shell panel and dock are two independent movable world-locked quads anchored on the first head pose.
         self.assertIn("if (headValid && !g.shellAnchored)", client)
+        self.assertIn("if (fabsf(forwardY) < 0.65f) {", client)
+        self.assertIn("initWidgetDefaults(g.widgets)", client)
         self.assertIn("XR shell anchored: panel pos=", client)
         self.assertIn("quads[i].pose = g.widgets[i].pose;", client)
         self.assertIn("quads[i].subImage.imageRect.offset = {rx, ry};", client)
