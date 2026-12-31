@@ -140,6 +140,7 @@ sh /data/local/tmp/hzxr/tools/hzxr.sh stop           # stop XR, restore v71 daem
 - **XR & shell**: [docs/XR_SHELL.md](docs/XR_SHELL.md) · [docs/XR_BRINGUP.md](docs/XR_BRINGUP.md) · [docs/DOCK_XR_TRACKING.md](docs/DOCK_XR_TRACKING.md)
 - **v71 UI hosting**: [docs/V71_SHELL_HOST.md](docs/V71_SHELL_HOST.md) · [docs/V71_ANYTIME_BAR.md](docs/V71_ANYTIME_BAR.md) · [docs/V71_NAVBAR.md](docs/V71_NAVBAR.md) · [docs/V71_SOUNDS.md](docs/V71_SOUNDS.md) · [docs/UI_PORT.md](docs/UI_PORT.md) · [docs/QUEST_UI_REFERENCE.md](docs/QUEST_UI_REFERENCE.md)
 - **Tracking / runtime**: [docs/TRACKING_BRINGUP.md](docs/TRACKING_BRINGUP.md) · [docs/HAND_TRACKING_VROS.md](docs/HAND_TRACKING_VROS.md) · [docs/MEMORYBROKER_FIX.md](docs/MEMORYBROKER_FIX.md) · [docs/MEMORYBROKER_PERMS.md](docs/MEMORYBROKER_PERMS.md)
+- **Settings / apps**: [docs/V71_SETTINGS_PLAN.md](docs/V71_SETTINGS_PLAN.md) · [docs/SETTINGS_APP.md](docs/SETTINGS_APP.md) · [docs/APP_WINDOWS.md](docs/APP_WINDOWS.md) · [docs/APPS_PAGE.md](docs/APPS_PAGE.md)
 - **Boot / system**: [docs/KERNEL_BOOT.md](docs/KERNEL_BOOT.md) · [docs/IMAGE_SURGERY.md](docs/IMAGE_SURGERY.md) · [docs/ANDROID_BUILD.md](docs/ANDROID_BUILD.md) · [docs/LEGACY_GSI_PORT.md](docs/LEGACY_GSI_PORT.md)
 - **Project tracking**: [docs/WORKSTREAMS.md](docs/WORKSTREAMS.md) (chronological device-round log) · [docs/ROADMAP.md](docs/ROADMAP.md)
 
