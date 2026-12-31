@@ -108,9 +108,24 @@ class DockGeometryHarness {
         self.assertIn("initWidgetDefaults(g.widgets)", client)
         self.assertIn("XR shell anchored: panel pos=", client)
         self.assertIn("quads[i].pose = g.widgets[i].pose;", client)
-        self.assertIn("quads[i].subImage.imageRect.offset = {rx, ry};", client)
+        # One swapchain per widget (full imageRect: the runtime ignores imageRect.offset).
+        self.assertIn("createGlSwapchain(0, kPanelFrameW, kPanelFrameH)", client)
+        self.assertIn("createGlSwapchain(1, kDockFrameW, kDockFrameH)", client)
+        self.assertIn("quads[i].subImage.swapchain = g.swapchain[i];", client)
+        self.assertIn("quads[i].subImage.imageRect.offset = {0, 0};", client)
+        self.assertIn("XrSwapchain swapchain[2];", client)
         self.assertIn("quadCount = 2;", client)
         self.assertIn("Widget widgets[2]", client)
+        # Rounded corners, cropped source rect and the detached, tilted, floating dock (v71 remake reference).
+        self.assertIn("uniform vec4 uSrcRect;", client)
+        self.assertIn("uniform float uCornerRadius;", client)
+        self.assertIn("float roundedBox(", client)
+        self.assertIn("float inside = 1.0 - smoothstep(-1.0, 0.5, sd);", client)
+        self.assertIn("kPanelCornerPx = 26.0f", client)
+        self.assertIn("kDockTiltDeg = 22.0f", client)
+        self.assertIn("g.widgets[1].pose.orientation = qmul(yawQ, pitchQ);", client)
+        self.assertIn("kDockBelowEyesM", client)
+        self.assertIn("flatxr_shell_dock.rgba", client)
         self.assertIn('elif [ "$2" = shell ]', script)
         self.assertIn("--ez shell true", script)
         # Secondary-display feature: needed for ActivityOptions.setLaunchDisplayId() (VR shell display).
@@ -160,9 +175,9 @@ class DockGeometryHarness {
         self.assertIn("cursorInTitle", client)
         self.assertIn("grab %s", client)
         self.assertIn("uniform float uDrag", client)
-        self.assertIn("float panelTitle = boxMask(px, vec4(313.0, 49.0, 1606.0, 93.0))", client)
-        self.assertIn("float dockTitle = boxMask(px, vec4(0.0, 901.0, 1920.0, 927.0))", client)
-        self.assertIn("kDockFrameY = kShellPanelY + kShellPanelH", client)
+        self.assertIn("boxMask(px, vec4(313.0, 49.0, 1606.0, 93.0))", client)
+        self.assertIn("boxMask(px, vec4(0.0, 883.0, 1920.0, 927.0))", client)
+        self.assertIn("float pill = roundedBox(px, vec2(960.0, 905.0), vec2(72.0, 13.0), 13.0);", client)
 
 
 if __name__ == "__main__":

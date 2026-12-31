@@ -33,24 +33,31 @@ constexpr int kWidth = 1920, kHeight = 1080;
 
 // HZOS XR shell frame layout (single-pane 1920x1080 XrShellActivity, must match ShellActivity.layOutPanel):
 // panel Rect(313, 93 - 1606, 901); v71 dock crop from DockGeometry.fit(1920,1080,1115,89) = y 927..1080.
-// In XR the frame is presented as two separate world-locked quads (v71 shell panel, dock bar), each sampling
-// its own sub-rect of the shared swapchain image plus a FlatXr-drawn 44 px grab strip above it.
+// In XR the frame is presented as two separate world-locked quads (v71 shell panel, dock bar). Each widget
+// gets its own GL swapchain (the runtime ignores XrSwapchainSubImage.imageRect.offset, so sharing one 1920x1080
+// swapchain with sub-rects rendered clipped panel + sky under the viewer); the shader crops the source
+// rectangle, masks rounded corners, draws the title/grab strip and overlays. Sizes follow the v71 remake
+// reference (windows ~1.2 m wide at 1 m with 20 dp corners; dock detached ~0.32 m below eyes, tilted ~25 deg).
 constexpr int kShellPanelX = 313, kShellPanelY = 93, kShellPanelW = 1293, kShellPanelH = 808;
 constexpr int kShellTitleH = 44;
 constexpr int kShellDockTop = 927;
 constexpr int kPanelFrameX = kShellPanelX, kPanelFrameY = kShellPanelY - kShellTitleH;
 constexpr int kPanelFrameW = kShellPanelW, kPanelFrameH = kShellPanelH + kShellTitleH;
-// The dock quad starts right below the panel quad (no overlap), so its grab strip is the 26 px between the
-// panel bottom (901) and the dock crop (927).
-constexpr int kDockFrameX = 0, kDockFrameY = kShellPanelY + kShellPanelH;
+constexpr int kDockFrameX = 0, kDockFrameY = kShellDockTop - kShellTitleH;
 constexpr int kDockFrameW = kWidth, kDockFrameH = kHeight - kDockFrameY;
-constexpr float kPanelWidthM = 1.70f;
+constexpr float kPanelWidthM = 1.32f;
 constexpr float kPanelHeightM = kPanelWidthM * (float)kPanelFrameH / (float)kPanelFrameW;
-constexpr float kDockWidthM = 2.00f;
+constexpr float kDockWidthM = 1.00f;
 constexpr float kDockHeightM = kDockWidthM * (float)kDockFrameH / (float)kDockFrameW;
+constexpr float kPanelCornerPx = 26.0f; // 20 dp of the 1024 dp panel = 25.3 px of 1293 px
+constexpr float kDockCornerPx = 72.0f; // v71 dock bar is a 64 dp-tall pill (~76 px corner radius)
+constexpr float kPanelDistanceM = 1.35f;
+constexpr float kDockDistanceM = 0.85f;
+constexpr float kDockBelowEyesM = 0.40f;
+constexpr float kDockTiltDeg = 22.0f; // top leans back toward the viewer's eyes
 
 struct Widget {
-    XrPosef pose;  // world-locked in LOCAL; orientation is yaw-only (upright, facing the viewer)
+    XrPosef pose;  // world-locked in LOCAL; panel yaw-only upright, dock yaw * pitch toward the eyes
     float widthM, heightM;
 };
 
@@ -62,13 +69,30 @@ void widgetGeometry(int widget, int* x, int* y, int* w, int* h, int* titleY1) {
     }
 }
 
+void rotateVec(const XrQuaternionf& q, float vx, float vy, float vz, float* ox, float* oy, float* oz) {
+    const float tx = 2.0f * (q.y * vz - q.z * vy);
+    const float ty = 2.0f * (q.z * vx - q.x * vz);
+    const float tz = 2.0f * (q.x * vy - q.y * vx);
+    *ox = vx + q.w * tx + (q.y * tz - q.z * ty);
+    *oy = vy + q.w * ty + (q.z * tx - q.x * tz);
+    *oz = vz + q.w * tz + (q.x * ty - q.y * tx);
+}
+
+XrQuaternionf qmul(const XrQuaternionf& a, const XrQuaternionf& b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+            a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+            a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+
 // Fallback widget poses until the first roughly level head pose anchors them in front of the wearer.
 void initWidgetDefaults(Widget* widgets) {
     for (int i = 0; i < 2; ++i) {
         widgets[i].pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
         widgets[i].widthM = i == 0 ? kPanelWidthM : kDockWidthM;
         widgets[i].heightM = i == 0 ? kPanelHeightM : kDockHeightM;
-        widgets[i].pose.position = {0.0f, i == 0 ? 0.02f : -0.683f, -1.8f};
+        widgets[i].pose.position = {0.0f, i == 0 ? 0.02f : -kDockBelowEyesM, i == 0 ? -kPanelDistanceM
+                                                                                    : -kDockDistanceM};
     }
 }
 
@@ -88,11 +112,13 @@ struct App {
     XrSession session;
     XrSpace view;
     XrSpace headSpace; // VIEW space, only created in world mode so the head pose can be logged in LOCAL space
-    bool shellAnchored; // both widgets placed in LOCAL on the first valid head pose
+    bool shellAnchored; // both widgets placed in LOCAL on the first valid level head pose
     Widget widgets[2];  // 0 = v71 shell panel, 1 = dock bar
-    XrSwapchain swapchain;
-    XrSwapchainImageOpenGLESKHR images[8];
-    GLuint framebuffer;
+    // [0] = main swapchain (test card / world / desktop / shell panel), [1] = dock bar swapchain in shell mode.
+    XrSwapchain swapchain[2];
+    XrSwapchainImageOpenGLESKHR images[2][8];
+    uint32_t imageCount[2];
+    GLuint framebuffer[2];
     // Shell mode: Java SurfaceTexture fed by the HZOS XR VirtualDisplay, sampled as an external OES texture
     // and drawn into the GL swapchain (the runtime's own xrCreateSwapchainAndroidSurfaceKHR path calls old
     // SurfaceTexture entry points that do not exist on Android 14 and are stubbed by xrshim).
@@ -101,6 +127,7 @@ struct App {
     jmethodID updateTexImage, onShellPointer;
     GLuint shellTex, shellProgram, shellVbo;
     GLint shellSample, shellCursorUniform, shellCursorOnUniform, shellCursorPressedUniform, shellDragUniform;
+    GLint shellSrcRectUniform, shellWidgetSizeUniform, shellCornerUniform;
     // Gaze dot + Volume-Down pointer: head aim ray hits a widget plane -> dot drawn in the fragment shader.
     volatile bool keyDownPending, keyUpPending; // set from FlatXrActivity on the UI thread
     bool cursorOnWidget;
@@ -289,29 +316,46 @@ bool createShellRenderer(JNIEnv* env) {
         "#extension GL_OES_EGL_image_external_essl3 : require\n"
         "precision mediump float;\n"
         "uniform samplerExternalOES uTex;\n"
-        "uniform vec2 uCursor;\n"
+        "uniform vec4 uSrcRect;\n"      // full-frame UV rect of this widget (x, y, w, h)
+        "uniform vec2 uWidgetSize;\n"   // widget texture size in px
+        "uniform float uCornerRadius;\n"
+        "uniform vec2 uCursor;\n"       // full-frame UV of the gaze dot
         "uniform float uCursorOn;\n"
         "uniform float uPressed;\n"
-        "uniform float uDrag;\n"
+        "uniform float uDrag;\n"        // 0 none, 1 panel, 2 dock
         "in vec2 vUv;\n"
         "out vec4 oColor;\n"
         "float boxMask(vec2 p, vec4 r) {\n"
         "    vec2 inside = step(r.xy, p) * step(p, r.zw);\n"
         "    return inside.x * inside.y;\n"
         "}\n"
+        "float roundedBox(vec2 p, vec2 c, vec2 hs, float r) {\n"
+        "    vec2 q = abs(p - c) - (hs - vec2(r));\n"
+        "    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
+        "    return 1.0 - smoothstep(-1.0, 0.5, d);\n"
+        "}\n"
         "void main() {\n"
-        "    vec4 color = texture(uTex, vUv);\n"
-        "    vec2 px = vUv * vec2(1920.0, 1080.0);\n"
-        "    // Grab strips (title bars): panel frame y 49..93, dock frame y 901..927.\n"
-        "    float panelTitle = boxMask(px, vec4(313.0, 49.0, 1606.0, 93.0));\n"
-        "    float dockTitle = boxMask(px, vec4(0.0, 901.0, 1920.0, 927.0));\n"
-        "    float title = min(1.0, panelTitle + dockTitle);\n"
-        "    vec3 bar = vec3(0.055, 0.065, 0.085);\n"
-        "    if (panelTitle > 0.5 && uDrag > 0.5 && uDrag < 1.5) bar = vec3(0.12, 0.28, 0.50);\n"
-        "    if (dockTitle > 0.5 && uDrag > 1.5) bar = vec3(0.12, 0.28, 0.50);\n"
-        "    color.rgb = mix(color.rgb, bar, 0.94 * title);\n"
-        "    float grip = boxMask(px, vec4(925.0, 67.5, 995.0, 74.5)) + boxMask(px, vec4(925.0, 911.0, 995.0, 917.0));\n"
-        "    color.rgb = mix(color.rgb, vec3(0.80, 0.82, 0.86), 0.9 * min(1.0, grip));\n"
+        "    vec2 frameUv = uSrcRect.xy + vUv * uSrcRect.zw;\n"
+        "    vec4 color = texture(uTex, frameUv);\n"
+        "    vec2 px = frameUv * vec2(1920.0, 1080.0);\n"
+        "    // v71 shell widget: dark title bar with a rounded grip pill (y 49..93).\n"
+        "    if (boxMask(px, vec4(313.0, 49.0, 1606.0, 93.0)) > 0.5) {\n"
+        "        vec3 bar = vec3(0.055, 0.065, 0.085);\n"
+        "        if (uDrag > 0.5 && uDrag < 1.5) bar = vec3(0.12, 0.28, 0.50);\n"
+        "        color.rgb = mix(color.rgb, bar, 0.94);\n"
+        "        float grip = roundedBox(px, vec2(960.0, 71.0), vec2(37.0, 4.5), 4.5);\n"
+        "        color.rgb = mix(color.rgb, vec3(0.80, 0.82, 0.86), 0.9 * grip);\n"
+        "    }\n"
+        "    // Detached dock: black strip above the v71 dock bar and a floating rounded grab handle (y 883..927).\n"
+        "    if (boxMask(px, vec4(0.0, 883.0, 1920.0, 927.0)) > 0.5) {\n"
+        "        color.rgb = vec3(0.0);\n"
+        "        vec3 handle = vec3(0.17, 0.18, 0.21);\n"
+        "        if (uDrag > 1.5) handle = vec3(0.12, 0.28, 0.50);\n"
+        "        float pill = roundedBox(px, vec2(960.0, 905.0), vec2(72.0, 13.0), 13.0);\n"
+        "        color.rgb = mix(color.rgb, handle, pill);\n"
+        "        float grip = roundedBox(px, vec2(960.0, 905.0), vec2(28.0, 2.5), 2.5);\n"
+        "        color.rgb = mix(color.rgb, vec3(0.72, 0.74, 0.78), 0.85 * grip);\n"
+        "    }\n"
         "    if (uCursorOn > 0.5) {\n"
         "        float d = length(px - uCursor * vec2(1920.0, 1080.0));\n"
         "        float ring = 1.0 - smoothstep(15.0, 17.0, d);\n"
@@ -319,6 +363,19 @@ bool createShellRenderer(JNIEnv* env) {
         "        color.rgb = mix(color.rgb, vec3(0.04, 0.05, 0.07), ring);\n"
         "        color.rgb = mix(color.rgb, mix(vec3(1.0), vec3(0.25, 0.62, 1.0), uPressed), core);\n"
         "    }\n"
+        "    // Dock bar top corners: mask the environment pixels behind the v71 bar's own rounded corners.\n"
+        "    if (px.y > 927.0) {\n"
+        "        float barMask = roundedBox(px, vec2(960.0, 1077.0), vec2(960.0, 150.0), 24.0);\n"
+        "        color.rgb *= barMask;\n"
+        "        color.a *= barMask;\n"
+        "    }\n"
+        "    // Rounded widget corners; outside stays black on the opaque runtime background.\n"
+        "    vec2 halfSize = uWidgetSize * 0.5;\n"
+        "    vec2 q = abs((vUv - 0.5) * uWidgetSize) - (halfSize - vec2(uCornerRadius));\n"
+        "    float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - uCornerRadius;\n"
+        "    float inside = 1.0 - smoothstep(-1.0, 0.5, sd);\n"
+        "    color.rgb *= inside;\n"
+        "    color.a *= inside;\n"
         "    oColor = color;\n"
         "}\n";
     GLuint vertex = 0, fragment = 0;
@@ -342,6 +399,9 @@ bool createShellRenderer(JNIEnv* env) {
     g.shellCursorOnUniform = glGetUniformLocation(g.shellProgram, "uCursorOn");
     g.shellCursorPressedUniform = glGetUniformLocation(g.shellProgram, "uPressed");
     g.shellDragUniform = glGetUniformLocation(g.shellProgram, "uDrag");
+    g.shellSrcRectUniform = glGetUniformLocation(g.shellProgram, "uSrcRect");
+    g.shellWidgetSizeUniform = glGetUniformLocation(g.shellProgram, "uWidgetSize");
+    g.shellCornerUniform = glGetUniformLocation(g.shellProgram, "uCornerRadius");
     jclass activityClass = env->GetObjectClass(g.activity);
     g.onShellPointer = env->GetMethodID(activityClass, "onShellPointer", "(IIIJJ)V");
     if (!g.onShellPointer) {
@@ -374,6 +434,24 @@ bool createShellRenderer(JNIEnv* env) {
     }
     LOGI("shell GL renderer ready: external texture %u program %u glError=%#x", g.shellTex, g.shellProgram,
          glGetError());
+    return true;
+}
+
+bool createGlSwapchain(int index, int width, int height) {
+    XrSwapchainCreateInfo chain{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    chain.width = width;
+    chain.height = height;
+    chain.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    chain.format = GL_SRGB8_ALPHA8;
+    chain.sampleCount = chain.faceCount = chain.arraySize = chain.mipCount = 1;
+    if (!check(XR(xrCreateSwapchain)(g.session, &chain, &g.swapchain[index]), "xrCreateSwapchain")) return false;
+    for (auto& image : g.images[index]) image.type = XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR;
+    g.imageCount[index] = 8;
+    if (!check(XR(xrEnumerateSwapchainImages)(g.swapchain[index], 8, &g.imageCount[index],
+                                              reinterpret_cast<XrSwapchainImageBaseHeader*>(g.images[index])),
+               "xrEnumerateSwapchainImages"))
+        return false;
+    glGenFramebuffers(1, &g.framebuffer[index]);
     return true;
 }
 
@@ -411,13 +489,13 @@ bool createSession(JNIEnv* env) {
             return false;
     }
 
-    XrSwapchainCreateInfo chain{XR_TYPE_SWAPCHAIN_CREATE_INFO};
-    chain.width = kWidth;
-    chain.height = kHeight;
     if (g.desktop) {
         // Surface-backed composition layer (desktop test): Android fills the swapchain images.
+        XrSwapchainCreateInfo chain{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        chain.width = kWidth;
+        chain.height = kHeight;
         jobject surface = nullptr;
-        if (!check(XR(xrCreateSwapchainAndroidSurfaceKHR)(g.session, &chain, &g.swapchain, &surface),
+        if (!check(XR(xrCreateSwapchainAndroidSurfaceKHR)(g.session, &chain, &g.swapchain[0], &surface),
                    "xrCreateSwapchainAndroidSurfaceKHR"))
             return false;
         jmethodID ready = env->GetMethodID(env->GetObjectClass(g.activity), "onQuadSurface", "(Landroid/view/Surface;II)V");
@@ -429,19 +507,13 @@ bool createSession(JNIEnv* env) {
         }
         return true;
     }
-    chain.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
-    chain.format = GL_SRGB8_ALPHA8;
-    chain.sampleCount = chain.faceCount = chain.arraySize = chain.mipCount = 1;
-    if (!check(XR(xrCreateSwapchain)(g.session, &chain, &g.swapchain), "xrCreateSwapchain")) return false;
-    for (auto& image : g.images) image.type = XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR;
-    uint32_t count = 0;
-    if (!check(XR(xrEnumerateSwapchainImages)(g.swapchain, 8, &count,
-                                              reinterpret_cast<XrSwapchainImageBaseHeader*>(g.images)),
-               "xrEnumerateSwapchainImages"))
-        return false;
-    glGenFramebuffers(1, &g.framebuffer);
-    if (g.shell) return createShellRenderer(env);
-    return true;
+    if (g.shell) {
+        // One swapchain per widget, each sampled by a full-image quad: the runtime ignores imageRect.offset.
+        if (!createGlSwapchain(0, kPanelFrameW, kPanelFrameH)) return false;
+        if (!createGlSwapchain(1, kDockFrameW, kDockFrameH)) return false;
+        return createShellRenderer(env);
+    }
+    return createGlSwapchain(0, kWidth, kHeight);
 }
 
 void fill(int x, int y, int w, int h, float r, float gr, float b) {
@@ -452,8 +524,8 @@ void fill(int x, int y, int w, int h, float r, float gr, float b) {
 
 // White frame, colour bars, and a block that moves so that a frozen picture is easy to spot.
 void drawTestCard(uint32_t image, long frame) {
-    glBindFramebuffer(GL_FRAMEBUFFER, g.framebuffer);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g.images[image].image, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, g.framebuffer[0]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g.images[0][image].image, 0);
     glEnable(GL_SCISSOR_TEST);
     fill(0, 0, kWidth, kHeight, 1, 1, 1);
     fill(20, 20, kWidth - 40, kHeight - 40, 0.02f, 0.03f, 0.06f);
@@ -547,19 +619,20 @@ void updateShellCursor(bool headValid, const XrPosef& head) {
     float bestT = 1e9f, bestU = 0.0f, bestV = 0.0f;
     for (int i = 0; i < 2; ++i) {
         const Widget& wdg = g.widgets[i];
-        // Yaw-only orientation (0, sin(yaw/2), 0, cos(yaw/2)).
-        const float sinYaw = 2.0f * wdg.pose.orientation.w * wdg.pose.orientation.y;
-        const float cosYaw = 1.0f - 2.0f * wdg.pose.orientation.y * wdg.pose.orientation.y;
-        const float nx = sinYaw, nz = cosYaw;   // quad +Z, front normal pointing at the viewer
-        const float rx = cosYaw, rz = -sinYaw;  // quad +X, to the viewer's right when facing it
-        const float denom = nx * dx + nz * dz;
+        // Full orientation (panel is yaw-only, dock also pitches toward the eyes).
+        float nx, ny, nz, rx, ry, rz, ux, uy, uz;
+        rotateVec(wdg.pose.orientation, 0.0f, 0.0f, 1.0f, &nx, &ny, &nz); // quad +Z front normal
+        rotateVec(wdg.pose.orientation, 1.0f, 0.0f, 0.0f, &rx, &ry, &rz); // quad +X right
+        rotateVec(wdg.pose.orientation, 0.0f, 1.0f, 0.0f, &ux, &uy, &uz); // quad +Y up
+        const float denom = nx * dx + ny * dy + nz * dz;
         if (fabsf(denom) < 1e-4f) continue;
         const float cx = wdg.pose.position.x, cy = wdg.pose.position.y, cz = wdg.pose.position.z;
-        const float t = (nx * (cx - ox) + nz * (cz - oz)) / denom;
+        const float t = (nx * (cx - ox) + ny * (cy - oy) + nz * (cz - oz)) / denom;
         if (t <= 0.05f || t >= bestT) continue;
         const float hx = ox + dx * t, hy = oy + dy * t, hz = oz + dz * t;
-        const float lx = (hx - cx) * rx + (hz - cz) * rz;
-        const float ly = hy - cy;
+        const float vx = hx - cx, vy = hy - cy, vz = hz - cz;
+        const float lx = vx * rx + vy * ry + vz * rz;
+        const float ly = vx * ux + vy * uy + vz * uz;
         const float halfW = wdg.widthM * 0.5f, halfH = wdg.heightM * 0.5f;
         if (lx < -halfW || lx > halfW || ly < -halfH || ly > halfH) continue;
         best = i;
@@ -593,25 +666,30 @@ void updateDrag(bool headValid, const XrPosef& head) {
     Widget& wdg = g.widgets[g.dragWidget];
     float ox, oy, oz, dx, dy, dz;
     headRay(head, &ox, &oy, &oz, &dx, &dy, &dz);
-    const float sinYaw = 2.0f * wdg.pose.orientation.w * wdg.pose.orientation.y;
-    const float cosYaw = 1.0f - 2.0f * wdg.pose.orientation.y * wdg.pose.orientation.y;
-    const float nx = sinYaw, nz = cosYaw, rx = cosYaw, rz = -sinYaw;
-    const float denom = nx * dx + nz * dz;
+    float nx, ny, nz, rx, ry, rz, ux, uy, uz;
+    rotateVec(wdg.pose.orientation, 0.0f, 0.0f, 1.0f, &nx, &ny, &nz);
+    rotateVec(wdg.pose.orientation, 1.0f, 0.0f, 0.0f, &rx, &ry, &rz);
+    rotateVec(wdg.pose.orientation, 0.0f, 1.0f, 0.0f, &ux, &uy, &uz);
+    const float denom = nx * dx + ny * dy + nz * dz;
     if (fabsf(denom) < 0.08f) return;
-    const float cx = wdg.pose.position.x, cz = wdg.pose.position.z;
-    const float t = (nx * (cx - ox) + nz * (cz - oz)) / denom;
+    const float cx = wdg.pose.position.x, cy = wdg.pose.position.y, cz = wdg.pose.position.z;
+    const float t = (nx * (cx - ox) + ny * (cy - oy) + nz * (cz - oz)) / denom;
     if (t <= 0.05f) return;
     const float hx = ox + dx * t, hy = oy + dy * t, hz = oz + dz * t;
-    // Centre that puts the grabbed local point under the gaze ray.
-    const float dcx = hx - rx * g.dragGrabX, dcy = hy - g.dragGrabY, dcz = hz - rz * g.dragGrabX;
-    float alongR = (dcx - g.dragStartCenter.x) * rx + (dcz - g.dragStartCenter.z) * rz;
-    float alongU = dcy - g.dragStartCenter.y;
+    // Centre that puts the grabbed local point (right*Gx + up*Gy) under the gaze ray.
+    const float dcx = hx - rx * g.dragGrabX - ux * g.dragGrabY;
+    const float dcy = hy - ry * g.dragGrabX - uy * g.dragGrabY;
+    const float dcz = hz - rz * g.dragGrabX - uz * g.dragGrabY;
+    const float mvx = dcx - g.dragStartCenter.x, mvy = dcy - g.dragStartCenter.y, mvz = dcz - g.dragStartCenter.z;
+    float alongR = mvx * rx + mvy * ry + mvz * rz;
+    float alongU = mvx * ux + mvy * uy + mvz * uz;
     if (alongR > 1.6f) alongR = 1.6f;
     if (alongR < -1.6f) alongR = -1.6f;
     if (alongU > 1.2f) alongU = 1.2f;
     if (alongU < -1.2f) alongU = -1.2f;
-    wdg.pose.position = {g.dragStartCenter.x + rx * alongR, g.dragStartCenter.y + alongU,
-                         g.dragStartCenter.z + rz * alongR};
+    wdg.pose.position = {g.dragStartCenter.x + rx * alongR + ux * alongU,
+                         g.dragStartCenter.y + ry * alongR + uy * alongU,
+                         g.dragStartCenter.z + rz * alongR + uz * alongU};
 }
 
 // Volume Down: down -> touch DOWN (held = press-and-hold, gaze motion drags), up -> touch UP (a tap when
@@ -664,7 +742,8 @@ void processShellPointer() {
     }
 }
 
-// Shell mode: pull the newest HZOS XR frame from the SurfaceTexture and draw it into the OpenXR GL swapchain.
+// Shell mode: pull the newest HZOS XR frame from the SurfaceTexture and render each widget's source region
+// into its own OpenXR GL swapchain (panel 1293x852, dock 1920x197), with rounded corners and overlays.
 bool drawShell(long frame) {
     if (!g.shellTexture || !g.updateTexImage) return false;
     g.shellEnv->CallVoidMethod(g.shellTexture, g.updateTexImage);
@@ -675,66 +754,76 @@ bool drawShell(long frame) {
     static auto acquire = XR(xrAcquireSwapchainImage);
     static auto waitImage = XR(xrWaitSwapchainImage);
     static auto release = XR(xrReleaseSwapchainImage);
-    uint32_t image = 0;
-    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
-    if (XR_FAILED(acquire(g.swapchain, nullptr, &image)) || XR_FAILED(waitImage(g.swapchain, &wait))) {
-        LOGE("shell swapchain acquire failed");
-        return false;
-    }
-    glBindFramebuffer(GL_FRAMEBUFFER, g.framebuffer);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g.images[image].image, 0);
-    glViewport(0, 0, kWidth, kHeight);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_BLEND);
-    glDisable(GL_DEPTH_TEST);
-    glUseProgram(g.shellProgram);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_EXTERNAL_OES, g.shellTex);
-    glUniform1i(g.shellSample, 0);
-    glUniform2f(g.shellCursorUniform, g.cursorU, g.cursorV);
-    glUniform1f(g.shellCursorOnUniform, g.cursorOnWidget ? 1.0f : 0.0f);
-    glUniform1f(g.shellCursorPressedUniform, (g.pointerDown || g.dragWidget >= 0) ? 1.0f : 0.0f);
-    glUniform1f(g.shellDragUniform, g.dragWidget == 0 ? 1.0f : (g.dragWidget == 1 ? 2.0f : 0.0f));
-    glBindBuffer(GL_ARRAY_BUFFER, g.shellVbo);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(0));
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    glDisableVertexAttribArray(0);
-    glDisableVertexAttribArray(1);
-    if (frame % 300 == 0) {
-        unsigned char pixels[64 * 4];
-        glReadPixels(64, kHeight / 2, 64, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-        unsigned sum = 0, peak = 0;
-        for (unsigned char value : pixels) {
-            sum += value;
-            if (value > peak) peak = value;
+    for (int w = 0; w < 2; ++w) {
+        int rx, ry, rw, rh, titleY1;
+        widgetGeometry(w, &rx, &ry, &rw, &rh, &titleY1);
+        uint32_t image = 0;
+        XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
+        if (XR_FAILED(acquire(g.swapchain[w], nullptr, &image)) || XR_FAILED(waitImage(g.swapchain[w], &wait))) {
+            LOGE("shell swapchain %d acquire failed", w);
+            return false;
         }
-        LOGI("shell frame %ld: image %u sample mean=%.1f pixels_max=%u glError=%#x", frame, image,
-             sum / static_cast<float>(sizeof(pixels)), peak, glGetError());
-        // Debug: debug.hzos.xr.shell_dump=1 writes the composed XR panel once (bottom-up RGBA, 1920x1080).
-        char dump[PROP_VALUE_MAX] = "";
-        if (frame == 300 && __system_property_get("debug.hzos.xr.shell_dump", dump) > 0 && dump[0] == '1') {
-            unsigned char* buffer = static_cast<unsigned char*>(malloc(kWidth * kHeight * 4));
-            if (buffer) {
-                glReadPixels(0, 0, kWidth, kHeight, GL_RGBA, GL_UNSIGNED_BYTE, buffer);
-                const char* path = "/data/user/0/com.hzos.flatxr/cache/flatxr_shell_frame.rgba";
-                FILE* file = fopen(path, "wb");
-                if (file) {
-                    fwrite(buffer, 1, kWidth * kHeight * 4, file);
-                    fclose(file);
-                    LOGI("shell frame dumped to %s", path);
-                } else {
-                    LOGE("shell frame dump failed: %s", strerror(errno));
+        glBindFramebuffer(GL_FRAMEBUFFER, g.framebuffer[w]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g.images[w][image].image, 0);
+        glViewport(0, 0, rw, rh);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
+        glUseProgram(g.shellProgram);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, g.shellTex);
+        glUniform1i(g.shellSample, 0);
+        glUniform4f(g.shellSrcRectUniform, (float)rx / (float)kWidth, (float)ry / (float)kHeight,
+                    (float)rw / (float)kWidth, (float)rh / (float)kHeight);
+        glUniform2f(g.shellWidgetSizeUniform, (float)rw, (float)rh);
+        glUniform1f(g.shellCornerUniform, w == 0 ? kPanelCornerPx : kDockCornerPx);
+        glUniform2f(g.shellCursorUniform, g.cursorU, g.cursorV);
+        glUniform1f(g.shellCursorOnUniform, g.cursorOnWidget ? 1.0f : 0.0f);
+        glUniform1f(g.shellCursorPressedUniform, (g.pointerDown || g.dragWidget >= 0) ? 1.0f : 0.0f);
+        glUniform1f(g.shellDragUniform, g.dragWidget == 0 ? 1.0f : (g.dragWidget == 1 ? 2.0f : 0.0f));
+        glBindBuffer(GL_ARRAY_BUFFER, g.shellVbo);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(0));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glDisableVertexAttribArray(0);
+        glDisableVertexAttribArray(1);
+        if (frame % 300 == 0) {
+            unsigned char pixels[64 * 4];
+            glReadPixels(64, rh / 2, 64, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            unsigned sum = 0, peak = 0;
+            for (unsigned char value : pixels) {
+                sum += value;
+                if (value > peak) peak = value;
+            }
+            LOGI("shell frame %ld widget %d: %dx%d image %u sample mean=%.1f pixels_max=%u glError=%#x", frame, w, rw,
+                 rh, image, sum / static_cast<float>(sizeof(pixels)), peak, glGetError());
+            // Debug: debug.hzos.xr.shell_dump=1 writes both composed widget textures once (bottom-up RGBA).
+            char dump[PROP_VALUE_MAX] = "";
+            if (frame == 300 && __system_property_get("debug.hzos.xr.shell_dump", dump) > 0 && dump[0] == '1') {
+                unsigned char* buffer = static_cast<unsigned char*>(malloc((size_t)rw * rh * 4));
+                if (buffer) {
+                    glReadPixels(0, 0, rw, rh, GL_RGBA, GL_UNSIGNED_BYTE, buffer);
+                    const char* path = w == 0
+                        ? "/data/user/0/com.hzos.flatxr/cache/flatxr_shell_panel.rgba"
+                        : "/data/user/0/com.hzos.flatxr/cache/flatxr_shell_dock.rgba";
+                    FILE* file = fopen(path, "wb");
+                    if (file) {
+                        fwrite(buffer, 1, (size_t)rw * rh * 4, file);
+                        fclose(file);
+                        LOGI("shell widget %d (%dx%d) dumped to %s", w, rw, rh, path);
+                    } else {
+                        LOGE("shell widget dump failed: %s", strerror(errno));
+                    }
+                    free(buffer);
                 }
-                free(buffer);
             }
         }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glFlush();
+        release(g.swapchain[w], nullptr);
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glFlush();
-    release(g.swapchain, nullptr);
     return true;
 }
 
@@ -796,20 +885,22 @@ bool renderFrame(long frame) {
             const float forwardZ = 2.0f * (x * x + y * y) - 1.0f;
             if (fabsf(forwardY) < 0.65f) {
                 const float yaw = atan2f(-forwardX, -forwardZ);
-                const float kDistance = 1.8f;
-                const XrQuaternionf orientation{0.0f, sinf(yaw * 0.5f), 0.0f, cosf(yaw * 0.5f)};
                 const float fx = -sinf(yaw), fz = -cosf(yaw);
+                const XrQuaternionf yawQ{0.0f, sinf(yaw * 0.5f), 0.0f, cosf(yaw * 0.5f)};
+                const float pitchHalf = -kDockTiltDeg * 0.5f * 3.14159265f / 180.0f;
+                const XrQuaternionf pitchQ{sinf(pitchHalf), 0.0f, 0.0f, cosf(pitchHalf)};
                 const XrVector3f headPos = head.pose.position;
-                g.widgets[0].pose.orientation = orientation;
+                g.widgets[0].pose.orientation = yawQ;
                 g.widgets[0].widthM = kPanelWidthM;
                 g.widgets[0].heightM = kPanelHeightM;
-                g.widgets[0].pose.position = {headPos.x + fx * kDistance, headPos.y + 0.02f,
-                                              headPos.z + fz * kDistance};
-                g.widgets[1].pose.orientation = orientation;
+                g.widgets[0].pose.position = {headPos.x + fx * kPanelDistanceM, headPos.y + 0.02f,
+                                              headPos.z + fz * kPanelDistanceM};
+                // Detached dock: below eye level, closer, pitched up toward the eyes.
+                g.widgets[1].pose.orientation = qmul(yawQ, pitchQ);
                 g.widgets[1].widthM = kDockWidthM;
                 g.widgets[1].heightM = kDockHeightM;
-                g.widgets[1].pose.position = {headPos.x + fx * kDistance, headPos.y - 0.683f,
-                                              headPos.z + fz * kDistance};
+                g.widgets[1].pose.position = {headPos.x + fx * kDockDistanceM, headPos.y - kDockBelowEyesM,
+                                              headPos.z + fz * kDockDistanceM};
                 g.shellAnchored = true;
                 LOGI("XR shell anchored: panel pos=(%.3f, %.3f, %.3f) dock pos=(%.3f, %.3f, %.3f) yaw=%.1f deg",
                      g.widgets[0].pose.position.x, g.widgets[0].pose.position.y, g.widgets[0].pose.position.z,
@@ -827,9 +918,10 @@ bool renderFrame(long frame) {
         } else if (!g.desktop) {
             uint32_t image = 0;
             XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
-            if (XR_SUCCEEDED(acquire(g.swapchain, nullptr, &image)) && XR_SUCCEEDED(waitImage(g.swapchain, &wait))) {
+            if (XR_SUCCEEDED(acquire(g.swapchain[0], nullptr, &image)) &&
+                XR_SUCCEEDED(waitImage(g.swapchain[0], &wait))) {
                 drawTestCard(image, frame);
-                release(g.swapchain, nullptr);
+                release(g.swapchain[0], nullptr);
             }
         }
     }
@@ -839,17 +931,16 @@ bool renderFrame(long frame) {
     for (int i = 0; i < 3; ++i) quads[i].type = XR_TYPE_COMPOSITION_LAYER_QUAD;
     int quadCount = 1;
     if (g.shell) {
-        // HZOS XR Shell: two independent world-locked GL quads sampling sub-rects of the same shell frame:
-        // quads[0] = v71 shell panel + title strip, quads[1] = dock bar + title strip. Each has its own pose
-        // in LOCAL (g.view) and can be grabbed/moved in XR.
+        // HZOS XR Shell: two independent world-locked quads with their own swapchains (full imageRect, because
+        // the runtime ignores imageRect.offset): quads[0] = v71 shell panel, quads[1] = detached dock bar.
         quadCount = 2;
         for (int i = 0; i < 2; ++i) {
             int rx, ry, rw, rh, titleY1;
             widgetGeometry(i, &rx, &ry, &rw, &rh, &titleY1);
             quads[i].space = g.view;
             quads[i].eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-            quads[i].subImage.swapchain = g.swapchain;
-            quads[i].subImage.imageRect.offset = {rx, ry};
+            quads[i].subImage.swapchain = g.swapchain[i];
+            quads[i].subImage.imageRect.offset = {0, 0};
             quads[i].subImage.imageRect.extent = {rw, rh};
             quads[i].pose = g.widgets[i].pose;
             quads[i].size = {g.widgets[i].widthM, g.widgets[i].heightM};
@@ -866,7 +957,7 @@ bool renderFrame(long frame) {
             float half = places[i].yawDeg * 0.5f * 3.14159265f / 180.0f;
             quads[i].space = g.view;
             quads[i].eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-            quads[i].subImage.swapchain = g.swapchain;
+            quads[i].subImage.swapchain = g.swapchain[0];
             quads[i].subImage.imageRect.extent = {kWidth, kHeight};
             quads[i].pose.position = {places[i].x, places[i].y, places[i].z};
             quads[i].pose.orientation = {0.0f, sinf(half), 0.0f, cosf(half)};
@@ -875,7 +966,7 @@ bool renderFrame(long frame) {
     } else {
         quads[0].space = g.view;
         quads[0].eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-        quads[0].subImage.swapchain = g.swapchain;
+        quads[0].subImage.swapchain = g.swapchain[0];
         quads[0].subImage.imageRect.extent = {kWidth, kHeight};
         quads[0].pose.orientation.w = 1;
         quads[0].pose.position.z = -2;

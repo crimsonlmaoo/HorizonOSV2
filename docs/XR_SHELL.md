@@ -1,198 +1,182 @@
-# HZOS XR Shell: movable v71 shell panel + dock bar as world-locked XR widgets
+# HZOS XR Shell: movable v71 shell panel + detached floating dock in XR
 
-HZOS Shell and the real v71 Navigator dock / Library are no longer limited to the flat
-2D mirrored display. `xr/flatxr` (the OpenXR client, `com.hzos.flatxr`) has a **shell**
-mode that renders the HZOS desktop as **two separate world-locked quads** in **LOCAL**
-space, composited by the v2.10 OpenXR runtime's timewarp/compositor
-(`XrCompositionLayerQuad`, `XR_EYE_VISIBILITY_BOTH`):
+HZOS Shell and the real v71 Navigator dock / Library are rendered in **XR** (not as the
+flat 2D mirror) by `xr/flatxr` (`com.hzos.flatxr`, shell mode). The HZOS frame
+(`org.hzos.shell/.XrShellActivity`, 1920x1080) is presented as **two separate
+world-locked composition quads** with their own GL swapchains, rounded corners and
+FlatXr-drawn overlays, both movable in XR:
 
-- **v71 shell widget** — the v71 Library / Settings panel (`XrShellActivity` content,
-  sub-rect `x=313 y=93 1293x808` of the 1920x1080 frame) plus a FlatXr-drawn 44 px
-  grab strip above it (`x=313 y=49 1293x852` sampled), 1.70 x 1.12 m.
-- **dock widget** — the real v71 Anytime dock bar (`y=927..1080`, full width) plus a
-  FlatXr-drawn 26 px grab strip above it (`y=901..927`), 2.00 x 0.186 m.
+- **v71 shell panel** — v71 Library/Settings panel (`x=313 y=93 1293x808`) plus a 44 px
+  dark title/grab strip above it (`x=313 y=49 1293x852`): 1.32 m x 0.87 m at 1.35 m,
+  corner radius 26 px (20 dp of the 1024 dp panel, like the v71 remake's `border-radius:
+  20px` windows).
+- **detached dock** — real v71 Anytime dock bar (`y=927..1080`) plus a black handle
+  strip with a floating rounded grab pill above it (`y=883..927`): 1.00 m x 0.10 m,
+  placed 0.85 m ahead and 0.40 m below the eyes, tilted 22 deg up toward the viewer
+  (closer, smaller and detached like the v71 remake reference: dock ~0.32 m below eyes,
+  ~0.7 m away, tilted ~25 deg, 64 dp pill with 32 px radius). The dock is no longer
+  glued under the panel.
 
-Each widget has its own pose in `LOCAL` space. Once the head pose is roughly level
-(`|forward.y| < 0.65`; a headset resting face-down has a nearly vertical forward vector
-whose yaw is noise, so it stays on fallback poses `(0, 0.02, -1.8)` / `(0, -0.683, -1.8)`
-until then), both widgets are placed 1.8 m ahead of that pose at eye height (panel centre
-+0.02 m, dock centre -0.683 m, so the dock floats below the panel). They have true
-stereo parallax and stay world-locked while the head moves. Both are **movable in XR** by
-grabbing their title strip with Volume Down (see below); the v71 shell's canyon
-background is no longer shown as a flat 16:9 screen — only the widget sub-rects are
-sampled by the composition layers.
+Both are anchored in `LOCAL` space 1.35 m (panel) / 0.85 m (dock) ahead of the
+first **roughly level** head pose (`|forward.y| < 0.65`; a headset resting face-down has
+a nearly vertical forward vector whose yaw is noise, so fallback poses `(0, 0.02, -1.35)`
+and `(0, -0.40, -0.85)` are used until then). Both can be grabbed by their title/handle
+strip and moved in XR.
 
-## Data path
+## Why per-widget swapchains (fix for clipped windows / sky under the viewer)
+
+The previous build rendered the whole 1920x1080 frame into ONE GL swapchain and
+submitted two quads with `subImage.imageRect.offset = (313,49)` / `(0,903)` sub-rects
+from that shared swapchain. On the headset the runtime **ignores
+`XrSwapchainSubImage.imageRect.offset`**: the panel quad sampled the top-left
+1293x852 of the frame (the right/bottom of the v71 window was cut off) and the dock
+quad sampled the top 1920x197 strip of the frame — the 2D canyon sky/environment —
+floating under the viewer. Fixed by giving each widget its **own** swapchain sized to
+its source rect (panel 1293x852, dock 1920x197), cropping the source in the fragment
+shader via `uSrcRect` and sampling each swapchain with a full-image `imageRect`
+(offset 0, extent = swapchain size). `debug.hzos.xr.shell_dump=1` now dumps both
+widget textures (`flatxr_shell_panel.rgba` 1293x852, `flatxr_shell_dock.rgba`
+1920x197); the old single-frame dump path is gone.
+
+## Rendering data path
 
 ```
 HZOS Shell UI (org.hzos.shell/.XrShellActivity, 1920x1080 on VirtualDisplay "HZOS XR shell")
-   + v71 Navigator dock (SystemUX AnytimeUI panel service)
-   + v71 Library / Settings panels (panel services)
+   + v71 Navigator dock (SystemUX AnytimeUI) + v71 Library / Settings panels
         |  SurfaceFlinger composites the VirtualDisplay into a Java SurfaceTexture
         v
 flatxr.cpp: updateTexImage() on the render thread -> EGLImage -> GL_TEXTURE_EXTERNAL_OES
-        |  full-screen samplerExternalOES pass + FlatXr overlays into the OpenXR GL swapchain
-        |  (title bars, grip pills, gaze dot, drag highlight) at full-frame pixel coords
+        |  one fragment-shader pass per widget into its own GL swapchain:
+        |    - uSrcRect crops the widget's sub-rect of the 1920x1080 shell frame
+        |    - rounded-rect SDF masks corners (black outside on the opaque bg)
+        |    - title bar / floating dock handle / grip pills / drag highlight
+        |    - gaze dot at the ray hit's full-frame pixel
         v
-XrCompositionLayerQuad[0] = shell panel sub-rect (313,49,1293,852) at widgets[0].pose (1.70x1.12 m)
-XrCompositionLayerQuad[1] = dock bar sub-rect (0,901,1920,179)   at widgets[1].pose (2.00x0.186 m)
-        |  both world-locked in LOCAL reference space, XR_EYE_VISIBILITY_BOTH
+XrCompositionLayerQuad[0] = panel swapchain (1293x852)  at widgets[0].pose, size 1.32x0.87 m
+XrCompositionLayerQuad[1] = dock swapchain  (1920x197)  at widgets[1].pose, size 1.00x0.10 m
+        |  world-locked in LOCAL, XR_EYE_VISIBILITY_BOTH
         v
-v2.10 VrRuntimeService compositor -> both eyes (stereo, spatially movable widgets)
+v2.10 VrRuntimeService compositor -> both eyes (stereo)
 ```
 
-### Rendering path (why not `xrCreateSwapchainAndroidSurfaceKHR`)
-
-The first implementation used a surface-backed swapchain
-(`xrCreateSwapchainAndroidSurfaceKHR`) with the VirtualDisplay writing straight into the
-XR surface; it rendered a **black** panel. Logcat in the runtime process showed
-`HzosXrShim: SurfaceTexture::updateTexImage(long,long) stubbed` /
-`getCurrentBuffer(int*) stubbed`: `libvrruntimeservice.so`'s
-`ASurfaceTexture_create/updateTexImage2/...` resolve to `libhzos.meta.so`'s older
-`android::SurfaceTexture` ABI, which Android 14's `libnativedisplay.so` does not export
-(and the runtime's frame path requires `ASurfaceTexture_getCurrentHardwareBuffer` non-null),
-so `xr/shim/xrshim.cpp` stubs it. Shell mode therefore uses the normal OpenXR GL swapchain
-path (the one the test cards already used) and the app's own Java `SurfaceTexture` (a real
-Android 14 GLConsumer):
-
-- `FlatXrActivity` (`--ez shell true`): creates `new SurfaceTexture(false)` + `new Surface(shellTexture)`,
-  creates `VirtualDisplay "HZOS XR shell"` (1920x1080, 200 dpi, flags
-  `PUBLIC | OWN_CONTENT_ONLY | TRUSTED`; `TRUSTED` = `1 << 10` needs signature
-  `ADD_TRUSTED_DISPLAY`, held via the platform key), passes the SurfaceTexture to native
-  (`nativeSetShellTexture`), and starts `org.hzos.shell/.XrShellActivity` on the display
+- `FlatXrActivity` (`--ez shell true`): `new SurfaceTexture(false)` + `new Surface(shellTexture)`,
+  `VirtualDisplay "HZOS XR shell"` 1920x1080 @200 dpi with `PUBLIC | OWN_CONTENT_ONLY | TRUSTED`
+  (`TRUSTED` = `1 << 10`, signature `ADD_TRUSTED_DISPLAY` via platform key),
+  `nativeSetShellTexture`, and starts `org.hzos.shell/.XrShellActivity` on the display
   with `ActivityOptions.makeBasic().setLaunchDisplayId(displayId)`.
-- `flatxr.cpp` `createShellRenderer` (render thread, ES3 context current): creates a
-  `GL_TEXTURE_EXTERNAL_OES` texture, compiles the full-screen `samplerExternalOES`
-  shader, calls `attachToGLContext(texName)` on the SurfaceTexture.
-- `drawShell` each frame: `updateTexImage()`, acquires a GL swapchain image, draws the
-  full-frame pass into it, releases it. The same swapchain image is sampled twice by the
-  two composition quads via `subImage.imageRect`.
-- The shader draws the FlatXr overlays in full-frame 1920x1080 pixel coordinates:
-  dark title bars at panel `(313,49)-(1606,93)` and dock `(0,901)-(1920,927)` with a
-  centered grip pill (`925..995`), blue title bar while that widget is being dragged, and
-  the gaze dot.
+- The Java SurfaceTexture is used because the runtime's own
+  `xrCreateSwapchainAndroidSurfaceKHR` path resolves `ASurfaceTexture_*` to
+  `libhzos.meta.so`'s older `SurfaceTexture::updateTexImage(long,long)` /
+  `getCurrentBuffer(int*)` ABI that Android 14 does not export (stubbed by
+  `xr/shim/xrshim.cpp`), which rendered the panel black.
+- `createShellRenderer`: external OES texture, full-screen `samplerExternalOES` shader,
+  `attachToGLContext(texName)` on the render thread. `drawShell` updates the texture,
+  then for each widget acquires its swapchain image, races the shader with `uSrcRect` /
+  `uWidgetSize` / `uCornerRadius` / overlays, draws a full-screen quad, releases it.
+- Shader overlays (full-frame 1920x1080 coordinates):
+  - panel title bar `(313,49)-(1606,93)` dark (blue while dragging) + rounded grip pill;
+  - dock strip `(0,883)-(1920,927)` black with a rounded floating handle pill
+    centered at (960, 905), blue while dragging; the dock bar's own top corner pixels
+    are masked black (`roundedBox(px, (960,1077), (960,150), 24)`) so no canyon pixels
+    leak behind the v71 bar's rounded top corners;
+  - rounded widget-corner mask (panel 26 px, dock 72 px ≈ 64 dp pill radius) makes the
+    outside black;
+  - gaze dot: dark 17 px ring + 12 px core (white; blue when pressed/dragging).
 
-### Gaze dot, Volume Down controls, movable widgets
+## Gaze dot, Volume Down controls, movable widgets
 
-- **Gaze dot**: every frame `flatxr.cpp` calls `xrLocateSpace(headSpace, view,
-  predictedDisplayTime)` and intersects the head forward ray with both widget planes
-  (nearest hit wins). The hit gives widget-local UV -> full-frame pixel -> dot position;
-  the dot (17 px dark ring, 12 px white core, blue while pressed/dragging) is drawn by
-  the fragment shader at that full-frame UV, so it is a true stereo XR cursor on whichever
-  widget the head is aimed at (not a flat-screen overlay). When the ray misses both
-  widgets the dot is hidden.
-- **Volume Down** (the XR display is the focused display; events arrive at
-  `XrShellActivity.dispatchKeyEvent`, which consumes `KEYCODE_VOLUME_DOWN` and broadcasts
-  `com.hzos.flatxr.action.SHELL_KEY` to `ShellKeyReceiver` -> `FlatXrActivity` ->
-  `nativeShellKeyDown/Up`):
-  - short press = **click** (touch DOWN + UP at the dot's full-frame pixel; quick taps
-    that deliver DOWN and UP in the same frame still emit both events);
-  - hold = **press and hold** (touch DOWN stays until release; head movement while held
-    sends ACTION_MOVE, i.e. drag in the UI); a long hold is also a long press;
-  - two quick presses = **double tap / double click** (two DOWN+UP pairs).
-  - Volume Up is untouched (still system volume).
-- **Moving the widgets in XR**: each widget has a title/grab strip above its content
-  (dark bar with a centered grip pill). Holding Volume Down while the dot is on a title
-  strip does **not** send a touch: it grabs that widget (`grab v71 shell` / `grab dock`).
-  While held, `updateDrag` intersects the gaze ray with the widget plane and slides the
-  widget so the grabbed local point stays under the ray (clamped to +-1.6 m sideways and
-  +-1.2 m vertically relative to the grab start), keeping it upright and facing the
-  viewer; release drops it (`drop v71 shell` / `drop dock`). The dot turns blue and the
-  grabbed title bar highlights while dragging. Because the touch pixel is always in the
-  widget's own full-frame content coordinates, clicks keep hitting the right controls
-  after a widget has been moved.
-- Touch delivery into Android: `FlatXrActivity.onShellPointer` broadcasts
-  `org.hzos.shell.action.XR_POINTER` with action/x/y/downTime/eventTime to
+- **Gaze dot**: every frame `xrLocateSpace(headSpace, view, predictedDisplayTime)` ->
+  head forward ray intersected with both widget planes using each widget's full
+  quaternion (panel yaw-only, dock yaw * pitch). Nearest hit gives widget UV -> full-frame
+  pixel -> dot position (full-frame UV uniform). True stereo cursor on the aimed widget;
+  hidden when the ray misses both.
+- **Volume Down** (focused XR display delivers keys to `XrShellActivity.dispatchKeyEvent`,
+  which consumes `KEYCODE_VOLUME_DOWN` and broadcasts `com.hzos.flatxr.action.SHELL_KEY`
+  to `ShellKeyReceiver` -> `FlatXrActivity` -> `nativeShellKeyDown/Up`):
+  - short press = **click** (touch DOWN + UP; same-frame DOWN/UP still emits both);
+  - hold = **press and hold** (DOWN until release; gaze movement sends ACTION_MOVE drag;
+    long press works);
+  - two quick presses = **double tap** (two DOWN+UP pairs);
+  - Volume Up untouched.
+- **Moving the widgets in XR**: hold Volume Down with the dot on a title strip
+  (panel bar or dock handle) — **no touch is sent**; `beginDrag` grabs that widget, and
+  while held `updateDrag` intersects the gaze ray with the widget plane (full quaternion
+  axes) and slides the widget so the grabbed local point follows the ray (clamped
+  +-1.6 m sideways, +-1.2 m up/down relative to grab start). Release drops it
+  (`drop v71 shell` / `drop dock`). Dot turns blue and the strip highlights while
+  dragging. Clicks keep mapping to the widget's own content pixels after moving.
+- Touch delivery: `FlatXrActivity.onShellPointer` broadcasts
+  `org.hzos.shell.action.XR_POINTER` (action/x/y/downTime/eventTime) to
   `org.hzos.shell.XrInputReceiver`; `XrShellActivity` (registered as `activeXrHost`)
-  synthesises a `MotionEvent` and dispatches it to the decor view on the UI thread.
-- `XrShellActivity` (`ShellActivity` is non-final) still detects `xrHost` (non-default
-  display) and hides the **HZOS XR** dock pill so there is no nested shell. The dock pill
-  on the main display routes through `launchFlatXrFromDock` / `openApp()` adding
-  `world=true` + `shell=true` (`launching HZOS Flat XR in XR shell mode (shell=true)`).
-- `hzxr.sh client shell` starts FlatXr with `--ez shell true`; the Library's
-  **HZOS Flat XR** tile still opens the world-locked test cards.
+  synthesises a `MotionEvent` and calls `decorView.dispatchTouchEvent` on the UI thread.
+- `XrShellActivity` hides the **HZOS XR** dock pill (`xrHost`); the main-display dock
+  pill routes through `launchFlatXrFromDock`/`openApp()` adding `world=true` +
+  `shell=true`; `hzxr.sh client shell` starts FlatXr with `--ez shell true`; the
+  Library's **HZOS Flat XR** tile still opens the world-locked test cards.
 
 ### Debug hooks
 
-- `debug.hzos.xr.cursor=u,v` pins the gaze dot at a full-frame UV (0..1) (tests/automation).
-- `debug.hzos.xr.shell_dump=1` writes the composed 1920x1080 swapchain frame once at frame
-  300 to `/data/user/0/com.hzos.flatxr/cache/flatxr_shell_frame.rgba` (bottom-up RGBA).
-- Every 300 frames: `shell frame N: image I sample mean=.. pixels_max=.. glError=0x0`.
+- `debug.hzos.xr.cursor=u,v` pins the gaze dot at a full-frame UV (0..1) (tests).
+- `debug.hzos.xr.shell_dump=1` writes both widget textures once at frame 300:
+  `/data/user/0/com.hzos.flatxr/cache/flatxr_shell_panel.rgba` (1293x852) and
+  `flatxr_shell_dock.rgba` (1920x197), bottom-up RGBA.
+- Every 300 frames per widget: `shell frame N widget W: WxH image I sample mean=..
+  pixels_max=.. glError=0x0`.
 
-## Secondary-display feature (required for launching onto the VirtualDisplay)
+## Secondary-display feature (needed for launching onto the VirtualDisplay)
 
-Android 14 `TaskLaunchParamsModifier.getPreferredLaunchTaskDisplayArea()` asks
-`ActivityTaskManagerService.mSupportsMultiDisplay`, which is
-`PackageManager.hasSystemFeature(FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS)` and is read
-once when `ActivityTaskManagerService` is constructed. Lineage's GSI does **not** ship
-`android.software.activities_on_secondary_displays`, so
-`ActivityOptions.setLaunchDisplayId(N)` was silently rerouted to display 0 in the first
-test (`HzosShell: panes=2 display=3664x1920`, task on `Display #0`).
-
-- `xr/stage.py` stages
-  `artifacts/xr/stage/system_etc_permissions/android.software.activities_on_secondary_displays.xml`
-  (`<feature name="android.software.activities_on_secondary_displays" />`).
-- `hzxr.sh install` copies it to `/data/local/hzos/multidisplay.xml` and creates an inline
-  (fast, no-data-block) symlink
-  `/system/etc/permissions/android.software.activities_on_secondary_displays.xml ->
-  /data/local/hzos/multidisplay.xml` — the DSU system ext4 is 100 % full and a new file
-  in `/system/etc/permissions` becomes 0 bytes.
-- The feature is read at package-manager scan time: **reboot** after `hzxr.sh install`.
-  `pm list features | grep activities_on_secondary` then reports the feature. On this
-  image `hzxr.sh restart` (`stop; start`) is not a reliable substitute because `apexd` is
-  a disabled one-shot and system_server waits on `apexservice`; use the full DSU reboot
-  (`boot_kernel_gsi.py` flow).
+Android 14 `TaskLaunchParamsModifier` asks
+`ActivityTaskManagerService.mSupportsMultiDisplay` =
+`PackageManager.hasSystemFeature(FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS)`, read once at
+service construction. Lineage's GSI does not ship
+`android.software.activities_on_secondary_displays`, so `setLaunchDisplayId()` was
+rerouted to display 0. `xr/stage.py` stages the feature XML; `hzxr.sh install` copies it
+to `/data/local/hzos/multidisplay.xml` and creates an inline symlink
+`/system/etc/permissions/android.software.activities_on_secondary_displays.xml ->
+/data/local/hzos/multidisplay.xml` (the DSU system ext4 is full; new files become
+0 bytes). A reboot (full DSU flow, not `stop; start`, because `apexd` is a disabled
+one-shot) is needed; `pm list features | grep activities_on_secondary` then reports it.
 
 ### `public.libraries.txt` re-install fix
 
-The old install block stripped only the two `# HZOS XR public libraries` marker lines
-before appending the HZOS libraries again, so every install duplicated ~20 lines until
-the full `/system` ext4 truncated the file at 12288 bytes mid-line. `hzxr.sh install` now
-rebuilds it as the GSI base lines + exactly one HZOS block (awk drops any line whose
-first token is a staged HZOS library); the device file was rewritten to 53 lines /
-1326 bytes.
+The old install stripped only the marker lines and duplicated the HZOS library block on
+each run until the full ext4 truncated the file at 12288 bytes mid-line. `hzxr.sh
+install` now rebuilds base lines + one HZOS block (awk drops lines whose first token is
+a staged HZOS library); the device file is 53 lines / 1326 bytes.
 
 ## Device verification (Quest 2 1WMHHB66CG1417, GSI + `hzxr.sh start`)
 
-- Boot/install: DSU reboot flow, `hzxr.sh install` + reboot (feature present), APKs
-  installed (`hzos-shell-debug.apk`, `FlatXr.apk`).
-- Shell launch: `FlatXr: virtual display id: 17 (shell)`, `launched .../.XrShellActivity
-  on display 17`, `HzosShell: panes=1 display=1920x1080 panel=Rect(313, 93 - 1606, 901)
-  dpi=202 xrHost=17`, `xrCreateSwapchain: 0`, `shell GL renderer ready`, v71 Library
-  `layerVisibility #main 1` + `loading complete`, AnytimeUI `layerVisibility #main 1`.
-- Spatial widgets: when the headset was held level, `XR shell anchored: panel
-  pos=(-1.537, -0.056, 0.556) dock pos=(-1.537, -0.759, 0.556) yaw=112.1 deg`; while it
-  rests face-down (`forward.y = -1`) the anchor waits on the fallback poses above.
-  Every-300-frame log `XR shell widgets: panel pos=(...) size 1.70x1.12 m | dock
-  pos=(...) size 2.00x0.19 m`; `frame N shouldRender=1 xrEndFrame=0 quads=2`.
-  Frame dump (`debug.hzos.xr.shell_dump=1`, `evidence/xr-shell-widgets-frame.png`) shows
-  the panel with its dark title bar + grip pill and the dock bar with its title strip +
-  grip pill. `XrCompositionLayerQuad`s sample the sub-rects
-  `(313,49,1293,852)` and `(0,901,1920,179)`.
-- Gaze dot: forced dot at UV `0.63,0.70` rendered as dark ring + white core over the
-  "HZOS Calculator" tile (`evidence/xr-shell-gaze-dot.png`); with normal gaze the ray
-  hits only when the headset actually faces a widget (a headset resting face-down gives
-  no dot, as expected).
-- Volume Down controls (events via `input keyevent 25` / `--longpress 25`, chain logged
-  end to end): `HzosShell: xr volume down pressed/released` -> `FlatXr: volume down
-  pressed (gaze click)/released` -> `gaze pointer action=0/1 x=1210 y=756` ->
-  `HzosShell: xr pointer action=0/1`. That tap on the Library grid launched a v71 panel
-  activity on the XR display (`ActivityTaskManager: START ... displayId=13`).
-  - tap (single press) = one DOWN+UP pair;
-  - hold (`--longpress`) = DOWN, pointer stays down ~400 ms, UP on release;
-  - double tap = DOWN+UP, DOWN+UP (after fixing same-frame DOWN+UP coalescing).
-- Movable widgets: forced dot on the panel title strip (UV `0.5,0.0657`) + hold ->
-  `grab v71 shell (offset 0.00, 0.53 m from centre)` then `drop v71 shell`, no touch
-  injected; forced dot on the dock title strip (UV `0.5,0.838`) + hold -> `grab dock
-  (offset 0.00, 0.09 m from centre)` then `drop dock`; normal tap at UV `0.5,0.5` still
-  sends `gaze pointer action=0/1 x=960 y=540`. Widget position is unchanged while the
-  headset is stationary; moving the head while holding moves the widget (the grabbed
-  point follows the gaze ray in the widget plane, clamped).
+- Shell launch: `virtual display id: 35 (shell)`, `launched .../.XrShellActivity on
+  display 35`, `HzosShell: panes=1 display=1920x1080 panel=Rect(313, 93 - 1606, 901)
+  dpi=202 xrHost=35`, two `xrCreateSwapchain: 0` + `xrEnumerateSwapchainImages: 0`,
+  `shell GL renderer ready`, v71 Library + AnytimeUI visible.
+- Composition: `frame N, shouldRender=1, xrEndFrame=0, quads=2`; widget logs
+  `shell frame 300 widget 0: 1293x852 image 0 sample mean=239.0 pixels_max=255
+  glError=0` and `widget 1: 1920x197 ... mean=163.0`; anchored sizes
+  `panel ... 1.32x0.87 m | dock ... 1.00x0.10 m`; fallback poses logged while the
+  headset rests face-down.
+- Widget dumps (flipped to PNG as `evidence/xr-shell-panel-widget.png`,
+  `evidence/xr-shell-dock-widget.png`): panel has rounded corners, dark title bar + grip
+  pill + gaze dot; dock has black handle strip with floating rounded pill, rounded
+  corners, no canyon pixels behind the bar; dock bar + all icons intact.
+- Gaze dot: forced dot at UV (0.63, 0.70) rendered over the "HZOS Calculator" tile
+  (`evidence/xr-shell-gaze-dot.png`); a tap there launched a v71 panel activity on the
+  XR display (`ActivityTaskManager: START ... displayId=13`).
+- Volume Down chain (logged end to end): `HzosShell: xr volume down pressed/released`
+  -> `FlatXr: volume down pressed (gaze click)/released` -> `gaze pointer action=0/1`
+  -> `HzosShell: xr pointer action=0/1`. Tap = one DOWN+UP; `--longpress` = DOWN,
+  ~400 ms held, UP; double tap = two DOWN+UP pairs.
+- Movable widgets: dot on panel title (UV `0.5,0.0657`) + hold -> `grab v71 shell
+  (offset 0.00, 0.41 m from centre)` / `drop v71 shell`; dot on dock handle (UV
+  `0.5,0.838`) -> `grab dock (offset 0.00, 0.04 m from centre)` / `drop dock`; normal
+  tap at center still sends `gaze pointer action=0/1 x=960 y=540`.
 - Power: `mWakefulness=Awake`, `svc power stayon true` while viewing.
 
-Known limits: movement is a slide in the widget's own vertical plane (no rotation/depth
-grab yet); only the two widget sub-rects are shown in XR (the Shell's canyon background
-and notice toasts outside the panel bounds are not sampled); each launch leaves the
-previous `XrShellActivity` task in the background; exiting FlatXr still leaves the
-runtime presentation window black until `hzxr.sh stop; hzxr.sh start`. Hand tracking and
-controllers remain as documented in `docs/HAND_TRACKING_VROS.md`.
+Known limits: movement slides a widget in its own plane (no rotation/depth grab yet);
+the title strips are FlatXr overlays (not part of the Android content); each launch
+leaves the previous `XrShellActivity` task in the background; exiting FlatXr still
+leaves the runtime's black presentation window until `hzxr.sh stop; hzxr.sh start`.
+Controller tracking is not working yet: the runtime logs "no controllers connected" and
+falls back to hand mode (which also times out); only a stub `Quest 2 Touch (stick-free)`
+virtual input device is present — no Touch controller poses/buttons reach the runtime.
+Hand tracking remains documented in `docs/HAND_TRACKING_VROS.md`.
