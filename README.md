@@ -31,9 +31,9 @@ flashed.
 | Android Settings in an XR window | 🟢 Working | `android.settings.SETTINGS` launched through the window manager opens `SettingsHomepageActivity` on its own display/quad and closes cleanly (`docs/XR_SHELL.md`, `docs/SETTINGS_APP.md`) |
 | Wi-Fi | 🟠 Partial | Enabled and scanning on the GSI (19 scan-result lines); no network joined yet (`docs/WIFI_BLUETOOTH.md`) |
 | Bluetooth | 🟠 Partial (test-only RAM path) | With `ro.apex.updatable=false` + runtime permission grants, adapter reaches `state: ON`; not in the image yet; controller pairing still needs `OVRRemoteService`/`CMSHeadset` (`docs/WIFI_BLUETOOTH.md`) |
-| Touch controllers (6DoF controllers, buttons, pairing) | 🔴 Not working | Runtime reports `no controllers connected` and falls back to hand mode; no Touch controller poses/buttons reach the runtime |
+| Touch controllers (6DoF controllers, buttons, pairing) | 🔴 Not working | Two JEDI controllers are paired and visible to the sensors HAL, but `CMSHeadset`/`OVRRemoteService` and `IVrPowerManager` are missing, so `Primary Remotes` stays empty and the runtime falls back to hand mode (`docs/CONTROLLER_TRACKING_PLAN.md`) |
 | Hand tracking | 🔴 Blocked | Hand prefs seeded, PAL endpoints published, MR service connected, but the runtime waits forever for the VROS hand-mode response; tracker engine stays `CREATED` with 0 fps (`docs/HAND_TRACKING_VROS.md`) |
-| Identity / attestation | 🟠 Planned | Authentic hardware-backed attestation and normal account sign-in only; no spoofing or bypass (`docs/IDENTITY.md`) |
+| Identity / attestation | 🟠 Planned | Authentic hardware-backed attestation and normal account sign-in only; no spoofing or bypass (`docs/IDENTITY.md`, `docs/AUTH_ATTESTATION_EXTRACTION.md`) |
 
 Legend: 🟢 device-verified working · 🟠 in progress / partial / next · 🔴 not working or blocked.
 
@@ -80,7 +80,7 @@ See the walkthrough in [docs/XR_SHELL.md](docs/XR_SHELL.md) and screenshots in
 | Item | Status | Where it stands |
 |---|---|---|
 | **Window manager extras** | 🟠 Next | App windows can be moved and closed; resizing/rotation and an XR keyboard surface for app text input are not implemented yet (max 4 app windows) |
-| **Touch controllers** | 🔴 | Not paired / no controller tracking pipeline on the GSI yet; runtime falls back to hand mode when no controllers are connected |
+| **Touch controllers** | 🟠 Next | Both controllers are already paired (two JEDI entries in the sensors HAL) and survive the DSU path; missing `CMSHeadset`/`OVRRemoteService` and `IVrPowerManager` block tracking (`docs/CONTROLLER_TRACKING_PLAN.md`) |
 | **Hand tracking** | 🔴 | Software path investigated (see [docs/HAND_TRACKING_VROS.md](docs/HAND_TRACKING_VROS.md)); tracker engine never activates; missing VROS hand-mode response / PAL data provider |
 | **Exiting XR** | 🟠 | Force-stopping the XR client leaves the runtime's black presentation window until `hzxr.sh stop; hzxr.sh start` |
 | **v71 Settings writes** | 🟠 | v71 settings use the older `vros.preferences.IPreferencesService` descriptor while the v2.10 runtime uses `internal.horizonos.os.preferences`; reads/writes via v71 Settings can warn |
@@ -140,8 +140,9 @@ sh /data/local/tmp/hzxr/tools/hzxr.sh stop           # stop XR, restore v71 daem
 ## Documentation index
 
 - **XR & shell**: [docs/XR_SHELL.md](docs/XR_SHELL.md) · [docs/XR_BRINGUP.md](docs/XR_BRINGUP.md) · [docs/DOCK_XR_TRACKING.md](docs/DOCK_XR_TRACKING.md)
-- **v71 UI hosting**: [docs/V71_SHELL_HOST.md](docs/V71_SHELL_HOST.md) · [docs/V71_ANYTIME_BAR.md](docs/V71_ANYTIME_BAR.md) · [docs/V71_NAVBAR.md](docs/V71_NAVBAR.md) · [docs/V71_SOUNDS.md](docs/V71_SOUNDS.md) · [docs/UI_PORT.md](docs/UI_PORT.md) · [docs/QUEST_UI_REFERENCE.md](docs/QUEST_UI_REFERENCE.md)
-- **Tracking / runtime**: [docs/TRACKING_BRINGUP.md](docs/TRACKING_BRINGUP.md) · [docs/HAND_TRACKING_VROS.md](docs/HAND_TRACKING_VROS.md) · [docs/MEMORYBROKER_FIX.md](docs/MEMORYBROKER_FIX.md) · [docs/MEMORYBROKER_PERMS.md](docs/MEMORYBROKER_PERMS.md)
+- **v71 UI hosting**: [docs/V71_SHELL_HOST.md](docs/V71_SHELL_HOST.md) · [docs/V71_ANYTIME_BAR.md](docs/V71_ANYTIME_BAR.md) · [docs/V71_NAVBAR.md](docs/V71_NAVBAR.md) · [docs/V71_SOUNDS.md](docs/V71_SOUNDS.md) · [docs/V71_HOME_ENVIRONMENT.md](docs/V71_HOME_ENVIRONMENT.md) · [docs/UI_PORT.md](docs/UI_PORT.md) · [docs/QUEST_UI_REFERENCE.md](docs/QUEST_UI_REFERENCE.md)
+- **Tracking / runtime**: [docs/TRACKING_BRINGUP.md](docs/TRACKING_BRINGUP.md) · [docs/CONTROLLER_TRACKING_PLAN.md](docs/CONTROLLER_TRACKING_PLAN.md) · [tracking/controller_diag.sh](tracking/controller_diag.sh) · [docs/HAND_TRACKING_VROS.md](docs/HAND_TRACKING_VROS.md) · [docs/MEMORYBROKER_FIX.md](docs/MEMORYBROKER_FIX.md) · [docs/MEMORYBROKER_PERMS.md](docs/MEMORYBROKER_PERMS.md)
+- **Identity / attestation**: [docs/AUTH_ATTESTATION_EXTRACTION.md](docs/AUTH_ATTESTATION_EXTRACTION.md) · [docs/IDENTITY.md](docs/IDENTITY.md)
 - **Settings / apps**: [docs/V71_SETTINGS_PLAN.md](docs/V71_SETTINGS_PLAN.md) · [docs/V71_NOTIFICATIONS.md](docs/V71_NOTIFICATIONS.md) · [docs/SETTINGS_APP.md](docs/SETTINGS_APP.md) · [docs/APP_WINDOWS.md](docs/APP_WINDOWS.md) · [docs/APPS_PAGE.md](docs/APPS_PAGE.md)
 - **Radios / connectivity**: [docs/WIFI_BLUETOOTH.md](docs/WIFI_BLUETOOTH.md) · [tools/diag_wifi_bt.sh](tools/diag_wifi_bt.sh)
 - **Boot / system**: [docs/KERNEL_BOOT.md](docs/KERNEL_BOOT.md) · [docs/IMAGE_SURGERY.md](docs/IMAGE_SURGERY.md) · [docs/ANDROID_BUILD.md](docs/ANDROID_BUILD.md) · [docs/LEGACY_GSI_PORT.md](docs/LEGACY_GSI_PORT.md)
