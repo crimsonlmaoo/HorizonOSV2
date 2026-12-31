@@ -80,5 +80,13 @@
             android:launchMode="standard"
             android:screenOrientation="landscape"
             android:windowSoftInputMode="adjustNothing|stateHidden" />
+        <!-- Gaze pointer from the XR shell client (com.hzos.flatxr): Volume Down clicks at the head-tracked dot. -->
+        <receiver
+            android:name=".XrInputReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.hzos.shell.action.XR_POINTER" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

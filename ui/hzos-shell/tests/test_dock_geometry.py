@@ -102,10 +102,13 @@ class DockGeometryHarness {
         self.assertIn("attachToGLContext", client)
         self.assertIn("drawShell(frame)", client)
         self.assertIn("nativeSetShellTexture", client)
-        # Shell panel is anchored upright 1.8 m ahead of the first valid head pose (runtime LOCAL persists).
-        self.assertIn("if (g.shell && !g.shellAnchored)", client)
-        self.assertIn("XR shell anchored 1.8 m ahead", client)
-        self.assertIn("quads[0].pose = g.shellPose;", client)
+        # Shell panel and dock are two independent movable world-locked quads anchored on the first head pose.
+        self.assertIn("if (headValid && !g.shellAnchored)", client)
+        self.assertIn("XR shell anchored: panel pos=", client)
+        self.assertIn("quads[i].pose = g.widgets[i].pose;", client)
+        self.assertIn("quads[i].subImage.imageRect.offset = {rx, ry};", client)
+        self.assertIn("quadCount = 2;", client)
+        self.assertIn("Widget widgets[2]", client)
         self.assertIn('elif [ "$2" = shell ]', script)
         self.assertIn("--ez shell true", script)
         # Secondary-display feature: needed for ActivityOptions.setLaunchDisplayId() (VR shell display).
@@ -116,6 +119,48 @@ class DockGeometryHarness {
         self.assertIn("public.libraries-*.txt", script)
         self.assertIn("android.software.activities_on_secondary_displays", (SHELL.parents[1] / "xr" / "stage.py").read_text(
             encoding="utf-8"))
+
+    def test_gaze_dot_volume_down_click_hold_and_double_tap(self):
+        src = SHELL / "src" / "org" / "hzos" / "shell"
+        root = SHELL.parents[1]
+        shell = (src / "ShellActivity.java").read_text(encoding="utf-8")
+        receiver = (src / "XrInputReceiver.java").read_text(encoding="utf-8")
+        manifest = (SHELL / "AndroidManifest.xml").read_text(encoding="utf-8")
+        host = (root / "xr" / "flatxr" / "FlatXrActivity.java").read_text(encoding="utf-8")
+        key_receiver = (root / "xr" / "flatxr" / "ShellKeyReceiver.java").read_text(encoding="utf-8")
+        host_manifest = (root / "xr" / "flatxr" / "AndroidManifest.xml").read_text(encoding="utf-8")
+        client = (root / "xr" / "flatxr" / "flatxr.cpp").read_text(encoding="utf-8")
+        self.assertIn("public final class XrInputReceiver extends BroadcastReceiver", receiver)
+        self.assertIn('android:name=".XrInputReceiver"', manifest)
+        self.assertIn("org.hzos.shell.action.XR_POINTER", manifest)
+        self.assertIn("dispatchTouchEvent(event)", shell)
+        self.assertIn("MotionEvent.obtain(downTime, eventTime, action, x, y, 0)", shell)
+        self.assertIn("activeXrHost", shell)
+        self.assertIn("KEYCODE_VOLUME_DOWN", shell)
+        self.assertIn("com.hzos.flatxr.action.SHELL_KEY", shell)
+        self.assertIn('android:name=".ShellKeyReceiver"', host_manifest)
+        self.assertIn("ACTION_SHELL_KEY", key_receiver)
+        self.assertIn("onShellVolumeKey", host)
+        self.assertIn("KEYCODE_VOLUME_DOWN", host)
+        self.assertIn("nativeShellKeyDown()", host)
+        self.assertIn("onShellPointer", host)
+        self.assertIn('"(IIIJJ)V"', client)
+        self.assertIn("updateShellCursor", client)
+        self.assertIn("processShellPointer", client)
+        self.assertIn("uniform vec2 uCursor", client)
+        self.assertIn("gaze pointer action=", client)
+        self.assertIn("nativeShellKeyDown", client)
+        self.assertIn("debug.hzos.xr.cursor", client)
+        self.assertIn("ShellKeyReceiver.java", (root / "xr" / "stage.py").read_text(encoding="utf-8"))
+        # Moving widgets in XR: hold Volume Down on a title strip -> grab + follow gaze ray in the plane.
+        self.assertIn("beginDrag", client)
+        self.assertIn("updateDrag", client)
+        self.assertIn("cursorInTitle", client)
+        self.assertIn("grab %s", client)
+        self.assertIn("uniform float uDrag", client)
+        self.assertIn("float panelTitle = boxMask(px, vec4(313.0, 49.0, 1606.0, 93.0))", client)
+        self.assertIn("float dockTitle = boxMask(px, vec4(0.0, 901.0, 1920.0, 927.0))", client)
+        self.assertIn("kDockFrameY = kShellPanelY + kShellPanelH", client)
 
 
 if __name__ == "__main__":

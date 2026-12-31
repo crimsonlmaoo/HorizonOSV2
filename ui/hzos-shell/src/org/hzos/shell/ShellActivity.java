@@ -24,6 +24,9 @@ import android.util.Log;
 import android.util.TypedValue;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -35,6 +38,7 @@ import android.widget.TextView;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -87,6 +91,9 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
         View apps;
     }
 
+    /** The live XrShellActivity instance (on the XR client's virtual display), for gaze-pointer touches. */
+    private static WeakReference<ShellActivity> activeXrHost;
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final List<Pane> panes = new ArrayList<>();
     private UiSounds sounds;
@@ -129,6 +136,7 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
         setImmersiveMode();
         sounds = new UiSounds(this);
         xrHost = getWindowManager().getDefaultDisplay().getDisplayId() != Display.DEFAULT_DISPLAY;
+        if (xrHost) activeXrHost = new WeakReference<>(this);
 
         // The activity is always immersive, so the whole display counts, system bars included.
         DisplayMetrics display = new DisplayMetrics();
@@ -204,12 +212,69 @@ public class ShellActivity extends Activity implements PanelSession.Listener {
     }
 
     @Override protected void onDestroy() {
+        if (xrHost && activeXrHost != null && activeXrHost.get() == this) activeXrHost = null;
         handler.removeCallbacksAndMessages(null);
         if (anytime != null) anytime.close();
         if (overlay != null) overlay.close();
         if (library != null) library.close();
         sounds.release();
         super.onDestroy();
+    }
+
+    // ---- XR gaze pointer ----------------------------------------------------------------------
+
+    /**
+     * The XR display is the focused display, so Volume Down arrives here first. Consume it and forward the
+     * press / release to com.hzos.flatxr, which owns the gaze dot and emits the touch events back here.
+     */
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (xrHost && event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (event.getRepeatCount() == 0) {
+                    Log.i(TAG, "xr volume down pressed");
+                    sendXrVolumeKey(true);
+                }
+            } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                Log.i(TAG, "xr volume down released");
+                sendXrVolumeKey(false);
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private void sendXrVolumeKey(boolean down) {
+        Intent intent = new Intent("com.hzos.flatxr.action.SHELL_KEY");
+        intent.setComponent(new ComponentName("com.hzos.flatxr", "com.hzos.flatxr.ShellKeyReceiver"));
+        intent.putExtra("down", down);
+        sendBroadcast(intent);
+    }
+
+    /** Called by {@link XrInputReceiver} when the XR client sends a gaze-pointer touch. */
+    static void dispatchXrPointer(Intent intent) {
+        ShellActivity host = activeXrHost == null ? null : activeXrHost.get();
+        if (host == null || !host.xrHost) return;
+        host.runOnUiThread(() -> host.handleXrPointer(intent));
+    }
+
+    private void handleXrPointer(Intent intent) {
+        int action = intent.getIntExtra("action", -1);
+        int x = intent.getIntExtra("x", 0);
+        int y = intent.getIntExtra("y", 0);
+        long downTime = intent.getLongExtra("downTime", 0L);
+        long eventTime = intent.getLongExtra("eventTime", downTime);
+        if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE
+                && action != MotionEvent.ACTION_UP) return;
+        MotionEvent event = MotionEvent.obtain(downTime, eventTime, action, x, y, 0);
+        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        if (action != MotionEvent.ACTION_MOVE) Log.i(TAG, "xr pointer action=" + action + " x=" + x + " y=" + y);
+        try {
+            getWindow().getDecorView().dispatchTouchEvent(event);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "xr pointer dispatch failed", error);
+        } finally {
+            event.recycle();
+        }
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {

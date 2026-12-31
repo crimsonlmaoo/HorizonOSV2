@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.WindowManager;
 
@@ -35,6 +36,8 @@ public final class FlatXrActivity extends Activity {
      * FLAG_ALLOW_EMBEDDED. Requires ADD_TRUSTED_DISPLAY (signature), which FlatXr holds via the platform key.
      */
     private static final int VIRTUAL_DISPLAY_FLAG_TRUSTED = 1 << 10;
+
+    private static FlatXrActivity active; // for ShellKeyReceiver broadcasts from the focused XR display
 
     private VirtualDisplay display; // the system drops the display when this is collected
     private SurfaceTexture shellTexture; // shell mode: producer side of HZOS XR shell frames
@@ -67,13 +70,60 @@ public final class FlatXrActivity extends Activity {
                 + (shell ? " (HZOS XR shell, world-locked LOCAL space)"
                         : world ? " (world-locked LOCAL space)" : ""));
         if (shell) startShellDisplay();
+        active = this;
         nativeStart(library, desktop, world, shell);
     }
 
     @Override
     protected void onDestroy() {
+        if (active == this) active = null;
         super.onDestroy();
         nativeStop(); // ends the process, which also releases the virtual display
+    }
+
+    /** Called by {@link ShellKeyReceiver}: Volume Down arrived on the focused XR shell window. */
+    static void onShellVolumeKey(boolean down) {
+        FlatXrActivity activity = active;
+        if (activity == null || !activity.shell) return;
+        activity.runOnUiThread(() -> {
+            Log.i(TAG, down ? "volume down pressed (gaze click)" : "volume down released");
+            if (down) activity.nativeShellKeyDown();
+            else activity.nativeShellKeyUp();
+        });
+    }
+
+    /**
+     * Shell mode: Volume Down is the gaze-cursor button. Press = touch down, hold = keep it down (long press
+     * or drag with the head), release = touch up, two quick presses = double tap. Volume Up is untouched.
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (shell && event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (event.getRepeatCount() == 0) {
+                    Log.i(TAG, "volume down pressed (gaze click)");
+                    nativeShellKeyDown();
+                }
+            } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                Log.i(TAG, "volume down released");
+                nativeShellKeyUp();
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    /** Called from flatxr.cpp on the render thread: forwards a gaze-pointer MotionEvent to HZOS Shell. */
+    @SuppressWarnings("unused")
+    private void onShellPointer(int action, int x, int y, long downTime, long eventTime) {
+        Intent intent = new Intent("org.hzos.shell.action.XR_POINTER");
+        intent.setComponent(new ComponentName(SHELL_PACKAGE, "org.hzos.shell.XrInputReceiver"));
+        intent.putExtra("action", action);
+        intent.putExtra("x", x);
+        intent.putExtra("y", y);
+        intent.putExtra("downTime", downTime);
+        intent.putExtra("eventTime", eventTime);
+        sendBroadcast(intent);
     }
 
     /** Shell mode: VirtualDisplay -> SurfaceTexture (created and attached to GL by flatxr.cpp). */
@@ -116,6 +166,10 @@ public final class FlatXrActivity extends Activity {
     }
 
     private native void nativeSetShellTexture(SurfaceTexture texture);
+
+    private native void nativeShellKeyDown();
+
+    private native void nativeShellKeyUp();
 
     private native void nativeStart(String runtimeLibrary, boolean desktop, boolean world, boolean shell);
 

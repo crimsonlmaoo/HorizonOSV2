@@ -35,5 +35,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Volume Down press/release forwarded by the focused XR shell activity (org.hzos.shell). -->
+        <receiver android:name=".ShellKeyReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.hzos.flatxr.action.SHELL_KEY" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

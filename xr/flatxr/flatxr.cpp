@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/system_properties.h>
+#include <time.h>
 #include <unistd.h>
 
 #define XR_NO_PROTOTYPES
@@ -30,13 +31,44 @@ namespace {
 
 constexpr int kWidth = 1920, kHeight = 1080;
 
+// HZOS XR shell frame layout (single-pane 1920x1080 XrShellActivity, must match ShellActivity.layOutPanel):
+// panel Rect(313, 93 - 1606, 901); v71 dock crop from DockGeometry.fit(1920,1080,1115,89) = y 927..1080.
+// In XR the frame is presented as two separate world-locked quads (v71 shell panel, dock bar), each sampling
+// its own sub-rect of the shared swapchain image plus a FlatXr-drawn 44 px grab strip above it.
+constexpr int kShellPanelX = 313, kShellPanelY = 93, kShellPanelW = 1293, kShellPanelH = 808;
+constexpr int kShellTitleH = 44;
+constexpr int kShellDockTop = 927;
+constexpr int kPanelFrameX = kShellPanelX, kPanelFrameY = kShellPanelY - kShellTitleH;
+constexpr int kPanelFrameW = kShellPanelW, kPanelFrameH = kShellPanelH + kShellTitleH;
+// The dock quad starts right below the panel quad (no overlap), so its grab strip is the 26 px between the
+// panel bottom (901) and the dock crop (927).
+constexpr int kDockFrameX = 0, kDockFrameY = kShellPanelY + kShellPanelH;
+constexpr int kDockFrameW = kWidth, kDockFrameH = kHeight - kDockFrameY;
+constexpr float kPanelWidthM = 1.70f;
+constexpr float kPanelHeightM = kPanelWidthM * (float)kPanelFrameH / (float)kPanelFrameW;
+constexpr float kDockWidthM = 2.00f;
+constexpr float kDockHeightM = kDockWidthM * (float)kDockFrameH / (float)kDockFrameW;
+
+struct Widget {
+    XrPosef pose;  // world-locked in LOCAL; orientation is yaw-only (upright, facing the viewer)
+    float widthM, heightM;
+};
+
+void widgetGeometry(int widget, int* x, int* y, int* w, int* h, int* titleY1) {
+    if (widget == 0) {
+        *x = kPanelFrameX; *y = kPanelFrameY; *w = kPanelFrameW; *h = kPanelFrameH; *titleY1 = kShellPanelY;
+    } else {
+        *x = kDockFrameX; *y = kDockFrameY; *w = kDockFrameW; *h = kDockFrameH; *titleY1 = kShellDockTop;
+    }
+}
+
 struct App {
     JavaVM* vm;
     jobject activity;
     char runtime[1024];
     bool desktop;
     bool world; // test card anchored in LOCAL space (6DoF) instead of head-locked VIEW space
-    bool shell; // HZOS XR Shell: HZOS Shell drawn on a world-locked GL quad (LOCAL) from a SurfaceTexture
+    bool shell; // HZOS XR Shell: v71 shell panel + dock bar as movable world-locked GL quads (LOCAL)
     pthread_t thread;
     volatile bool stop;
     bool running;
@@ -46,8 +78,8 @@ struct App {
     XrSession session;
     XrSpace view;
     XrSpace headSpace; // VIEW space, only created in world mode so the head pose can be logged in LOCAL space
-    bool shellAnchored; // shell panel pose fixed in LOCAL space on the first valid head pose
-    XrPosef shellPose;  // where the HZOS XR shell quad is world-locked (LOCAL space)
+    bool shellAnchored; // both widgets placed in LOCAL on the first valid head pose
+    Widget widgets[2];  // 0 = v71 shell panel, 1 = dock bar
     XrSwapchain swapchain;
     XrSwapchainImageOpenGLESKHR images[8];
     GLuint framebuffer;
@@ -56,9 +88,22 @@ struct App {
     // SurfaceTexture entry points that do not exist on Android 14 and are stubbed by xrshim).
     jobject shellTexture;
     JNIEnv* shellEnv;
-    jmethodID updateTexImage;
+    jmethodID updateTexImage, onShellPointer;
     GLuint shellTex, shellProgram, shellVbo;
-    GLint shellSample;
+    GLint shellSample, shellCursorUniform, shellCursorOnUniform, shellCursorPressedUniform, shellDragUniform;
+    // Gaze dot + Volume-Down pointer: head aim ray hits a widget plane -> dot drawn in the fragment shader.
+    volatile bool keyDownPending, keyUpPending; // set from FlatXrActivity on the UI thread
+    bool cursorOnWidget;
+    int cursorWidget;     // 0 panel, 1 dock, -1 none
+    bool cursorInTitle;   // cursor is over the widget's grab strip (title bar)
+    float cursorU, cursorV; // full-frame UV for the shader dot
+    int cursorX, cursorY;   // full-frame pixel for touch injection
+    bool pointerDown;
+    int pointerX, pointerY, lastSentX, lastSentY;
+    long pointerDownTimeMs;
+    int dragWidget;       // widget grabbed by holding Volume Down on its title strip, -1 none
+    float dragGrabX, dragGrabY; // grabbed point in widget-local metres from its centre
+    XrVector3f dragStartCenter;
     bool begun;
     EGLDisplay display;
     EGLConfig config;
@@ -234,9 +279,38 @@ bool createShellRenderer(JNIEnv* env) {
         "#extension GL_OES_EGL_image_external_essl3 : require\n"
         "precision mediump float;\n"
         "uniform samplerExternalOES uTex;\n"
+        "uniform vec2 uCursor;\n"
+        "uniform float uCursorOn;\n"
+        "uniform float uPressed;\n"
+        "uniform float uDrag;\n"
         "in vec2 vUv;\n"
         "out vec4 oColor;\n"
-        "void main() { oColor = texture(uTex, vUv); }\n";
+        "float boxMask(vec2 p, vec4 r) {\n"
+        "    vec2 inside = step(r.xy, p) * step(p, r.zw);\n"
+        "    return inside.x * inside.y;\n"
+        "}\n"
+        "void main() {\n"
+        "    vec4 color = texture(uTex, vUv);\n"
+        "    vec2 px = vUv * vec2(1920.0, 1080.0);\n"
+        "    // Grab strips (title bars): panel frame y 49..93, dock frame y 901..927.\n"
+        "    float panelTitle = boxMask(px, vec4(313.0, 49.0, 1606.0, 93.0));\n"
+        "    float dockTitle = boxMask(px, vec4(0.0, 901.0, 1920.0, 927.0));\n"
+        "    float title = min(1.0, panelTitle + dockTitle);\n"
+        "    vec3 bar = vec3(0.055, 0.065, 0.085);\n"
+        "    if (panelTitle > 0.5 && uDrag > 0.5 && uDrag < 1.5) bar = vec3(0.12, 0.28, 0.50);\n"
+        "    if (dockTitle > 0.5 && uDrag > 1.5) bar = vec3(0.12, 0.28, 0.50);\n"
+        "    color.rgb = mix(color.rgb, bar, 0.94 * title);\n"
+        "    float grip = boxMask(px, vec4(925.0, 67.5, 995.0, 74.5)) + boxMask(px, vec4(925.0, 911.0, 995.0, 917.0));\n"
+        "    color.rgb = mix(color.rgb, vec3(0.80, 0.82, 0.86), 0.9 * min(1.0, grip));\n"
+        "    if (uCursorOn > 0.5) {\n"
+        "        float d = length(px - uCursor * vec2(1920.0, 1080.0));\n"
+        "        float ring = 1.0 - smoothstep(15.0, 17.0, d);\n"
+        "        float core = 1.0 - smoothstep(10.0, 12.0, d);\n"
+        "        color.rgb = mix(color.rgb, vec3(0.04, 0.05, 0.07), ring);\n"
+        "        color.rgb = mix(color.rgb, mix(vec3(1.0), vec3(0.25, 0.62, 1.0), uPressed), core);\n"
+        "    }\n"
+        "    oColor = color;\n"
+        "}\n";
     GLuint vertex = 0, fragment = 0;
     if (!compileShader(GL_VERTEX_SHADER, kVertex, &vertex) ||
         !compileShader(GL_FRAGMENT_SHADER, kFragment, &fragment))
@@ -254,6 +328,16 @@ bool createShellRenderer(JNIEnv* env) {
         return false;
     }
     g.shellSample = glGetUniformLocation(g.shellProgram, "uTex");
+    g.shellCursorUniform = glGetUniformLocation(g.shellProgram, "uCursor");
+    g.shellCursorOnUniform = glGetUniformLocation(g.shellProgram, "uCursorOn");
+    g.shellCursorPressedUniform = glGetUniformLocation(g.shellProgram, "uPressed");
+    g.shellDragUniform = glGetUniformLocation(g.shellProgram, "uDrag");
+    jclass activityClass = env->GetObjectClass(g.activity);
+    g.onShellPointer = env->GetMethodID(activityClass, "onShellPointer", "(IIIJJ)V");
+    if (!g.onShellPointer) {
+        LOGE("FlatXrActivity.onShellPointer missing");
+        return false;
+    }
     // Clip-space quad. UV v=0 is the top row of the GraphicBuffer, so it maps to the top of the panel.
     static const float kQuad[] = {
         -1.0f, -1.0f, 0.0f, 1.0f,
@@ -371,6 +455,205 @@ void drawTestCard(uint32_t image, long frame) {
     glFlush();
 }
 
+long nowMs() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+}
+
+// MotionEvent actions as sent to org.hzos.shell/.XrInputReceiver.
+constexpr int kPointerDown = 0, kPointerUp = 1, kPointerMove = 2;
+
+void sendShellPointer(int action, int x, int y) {
+    if (!g.shellEnv || !g.activity || !g.onShellPointer) return;
+    long now = nowMs();
+    if (action == kPointerDown) g.pointerDownTimeMs = now;
+    if (action != kPointerMove) LOGI("gaze pointer action=%d x=%d y=%d", action, x, y);
+    g.shellEnv->CallVoidMethod(g.activity, g.onShellPointer, action, x, y,
+                               static_cast<jlong>(g.pointerDownTimeMs), static_cast<jlong>(now));
+    if (g.shellEnv->ExceptionCheck()) {
+        g.shellEnv->ExceptionDescribe();
+        g.shellEnv->ExceptionClear();
+    }
+}
+
+// Head forward ray in LOCAL from an OpenXR head pose.
+void headRay(const XrPosef& head, float* ox, float* oy, float* oz, float* dx, float* dy, float* dz) {
+    const float x = head.orientation.x, y = head.orientation.y, z = head.orientation.z,
+                w = head.orientation.w;
+    *ox = head.position.x; *oy = head.position.y; *oz = head.position.z;
+    *dx = -2.0f * (x * z + w * y);
+    *dy = 2.0f * (w * x - y * z);
+    *dz = 2.0f * (x * x + y * y) - 1.0f;
+}
+
+// Debug/forced cursor: pick the widget whose frame rect contains a full-frame pixel.
+void setCursorFromPixel(int px, int py) {
+    if (px < 0) px = 0;
+    if (px >= kWidth) px = kWidth - 1;
+    if (py < 0) py = 0;
+    if (py >= kHeight) py = kHeight - 1;
+    g.cursorOnWidget = false;
+    g.cursorWidget = -1;
+    g.cursorInTitle = false;
+    g.cursorX = px;
+    g.cursorY = py;
+    g.cursorU = (float)px / (float)kWidth;
+    g.cursorV = (float)py / (float)kHeight;
+    for (int i = 0; i < 2; ++i) {
+        int wx, wy, ww, wh, titleY1;
+        widgetGeometry(i, &wx, &wy, &ww, &wh, &titleY1);
+        if (px >= wx && px < wx + ww && py >= wy && py < wy + wh) {
+            g.cursorOnWidget = true;
+            g.cursorWidget = i;
+            g.cursorInTitle = py < titleY1;
+            break;
+        }
+    }
+}
+
+// Intersect the head forward ray with both widget planes; nearest hit picks the dot and its full-frame pixel.
+void updateShellCursor(bool headValid, const XrPosef& head) {
+    g.cursorOnWidget = false;
+    g.cursorWidget = -1;
+    g.cursorInTitle = false;
+    // Debug: debug.hzos.xr.cursor=u,v pins the gaze dot at a full-frame UV (0..1) regardless of the head.
+    char forced[PROP_VALUE_MAX] = "";
+    if (__system_property_get("debug.hzos.xr.cursor", forced) > 0) {
+        float u = 0.5f, v = 0.5f;
+        if (sscanf(forced, "%f,%f", &u, &v) >= 1) {
+            if (u < 0.0f) u = 0.0f;
+            if (u > 1.0f) u = 1.0f;
+            if (v < 0.0f) v = 0.0f;
+            if (v > 1.0f) v = 1.0f;
+            setCursorFromPixel(static_cast<int>(lroundf(u * kWidth)), static_cast<int>(lroundf(v * kHeight)));
+        }
+        return;
+    }
+    if (!headValid || !g.shellAnchored) return;
+    float ox, oy, oz, dx, dy, dz;
+    headRay(head, &ox, &oy, &oz, &dx, &dy, &dz);
+    int best = -1;
+    float bestT = 1e9f, bestU = 0.0f, bestV = 0.0f;
+    for (int i = 0; i < 2; ++i) {
+        const Widget& wdg = g.widgets[i];
+        // Yaw-only orientation (0, sin(yaw/2), 0, cos(yaw/2)).
+        const float sinYaw = 2.0f * wdg.pose.orientation.w * wdg.pose.orientation.y;
+        const float cosYaw = 1.0f - 2.0f * wdg.pose.orientation.y * wdg.pose.orientation.y;
+        const float nx = sinYaw, nz = cosYaw;   // quad +Z, front normal pointing at the viewer
+        const float rx = cosYaw, rz = -sinYaw;  // quad +X, to the viewer's right when facing it
+        const float denom = nx * dx + nz * dz;
+        if (fabsf(denom) < 1e-4f) continue;
+        const float cx = wdg.pose.position.x, cy = wdg.pose.position.y, cz = wdg.pose.position.z;
+        const float t = (nx * (cx - ox) + nz * (cz - oz)) / denom;
+        if (t <= 0.05f || t >= bestT) continue;
+        const float hx = ox + dx * t, hy = oy + dy * t, hz = oz + dz * t;
+        const float lx = (hx - cx) * rx + (hz - cz) * rz;
+        const float ly = hy - cy;
+        const float halfW = wdg.widthM * 0.5f, halfH = wdg.heightM * 0.5f;
+        if (lx < -halfW || lx > halfW || ly < -halfH || ly > halfH) continue;
+        best = i;
+        bestT = t;
+        bestU = 0.5f + lx / (2.0f * halfW);
+        bestV = 0.5f - ly / (2.0f * halfH);
+    }
+    if (best < 0) return;
+    int wx, wy, ww, wh, titleY1;
+    widgetGeometry(best, &wx, &wy, &ww, &wh, &titleY1);
+    setCursorFromPixel(static_cast<int>(lroundf(wx + bestU * ww)), static_cast<int>(lroundf(wy + bestV * wh)));
+}
+
+// Grab a widget by its title strip: the grabbed local point follows the gaze ray in the widget's plane,
+// so head yaw/pitch slides the panel or dock around in XR while it keeps facing the viewer.
+void beginDrag(int widget) {
+    int wx, wy, ww, wh, titleY1;
+    widgetGeometry(widget, &wx, &wy, &ww, &wh, &titleY1);
+    const float u = ((float)g.cursorX - wx) / (float)ww;
+    const float v = ((float)g.cursorY - wy) / (float)wh;
+    g.dragWidget = widget;
+    g.dragGrabX = (u - 0.5f) * g.widgets[widget].widthM;
+    g.dragGrabY = (0.5f - v) * g.widgets[widget].heightM;
+    g.dragStartCenter = g.widgets[widget].pose.position;
+    LOGI("grab %s (offset %.2f, %.2f m from centre)", widget == 0 ? "v71 shell" : "dock",
+         g.dragGrabX, g.dragGrabY);
+}
+
+void updateDrag(bool headValid, const XrPosef& head) {
+    if (g.dragWidget < 0 || !headValid) return;
+    Widget& wdg = g.widgets[g.dragWidget];
+    float ox, oy, oz, dx, dy, dz;
+    headRay(head, &ox, &oy, &oz, &dx, &dy, &dz);
+    const float sinYaw = 2.0f * wdg.pose.orientation.w * wdg.pose.orientation.y;
+    const float cosYaw = 1.0f - 2.0f * wdg.pose.orientation.y * wdg.pose.orientation.y;
+    const float nx = sinYaw, nz = cosYaw, rx = cosYaw, rz = -sinYaw;
+    const float denom = nx * dx + nz * dz;
+    if (fabsf(denom) < 0.08f) return;
+    const float cx = wdg.pose.position.x, cz = wdg.pose.position.z;
+    const float t = (nx * (cx - ox) + nz * (cz - oz)) / denom;
+    if (t <= 0.05f) return;
+    const float hx = ox + dx * t, hy = oy + dy * t, hz = oz + dz * t;
+    // Centre that puts the grabbed local point under the gaze ray.
+    const float dcx = hx - rx * g.dragGrabX, dcy = hy - g.dragGrabY, dcz = hz - rz * g.dragGrabX;
+    float alongR = (dcx - g.dragStartCenter.x) * rx + (dcz - g.dragStartCenter.z) * rz;
+    float alongU = dcy - g.dragStartCenter.y;
+    if (alongR > 1.6f) alongR = 1.6f;
+    if (alongR < -1.6f) alongR = -1.6f;
+    if (alongU > 1.2f) alongU = 1.2f;
+    if (alongU < -1.2f) alongU = -1.2f;
+    wdg.pose.position = {g.dragStartCenter.x + rx * alongR, g.dragStartCenter.y + alongU,
+                         g.dragStartCenter.z + rz * alongR};
+}
+
+// Volume Down: down -> touch DOWN (held = press-and-hold, gaze motion drags), up -> touch UP (a tap when
+// pressed and released quickly, two taps in quick succession are a double click). On a widget's title
+// strip, holding Volume Down grabs that widget and moves it in XR with the gaze instead of sending a touch.
+void processShellPointer() {
+    const bool wantDown = g.keyDownPending;
+    const bool wantUp = g.keyUpPending;
+    if (wantDown) g.keyDownPending = false;
+    if (wantUp) g.keyUpPending = false;
+    if (g.dragWidget >= 0) {
+        if (wantUp) {
+            LOGI("drop %s", g.dragWidget == 0 ? "v71 shell" : "dock");
+            g.dragWidget = -1;
+        }
+        return;
+    }
+    if (!g.pointerDown) {
+        if (wantDown && g.cursorOnWidget) {
+            if (g.cursorInTitle) {
+                beginDrag(g.cursorWidget);
+                if (wantUp) g.dragWidget = -1;
+                return;
+            }
+            g.pointerDown = true;
+            g.pointerX = g.lastSentX = g.cursorX;
+            g.pointerY = g.lastSentY = g.cursorY;
+            sendShellPointer(kPointerDown, g.pointerX, g.pointerY);
+            // A quick keyevent can deliver DOWN and UP before the same frame: finish the tap now instead
+            // of dropping the UP (which would leave the pointer stuck down and turn a double tap into a hold).
+            if (wantUp) {
+                g.pointerDown = false;
+                sendShellPointer(kPointerUp, g.pointerX, g.pointerY);
+            }
+        }
+        return;
+    }
+    if (g.cursorOnWidget) {
+        g.pointerX = g.cursorX;
+        g.pointerY = g.cursorY;
+        if (g.pointerX != g.lastSentX || g.pointerY != g.lastSentY) {
+            g.lastSentX = g.pointerX;
+            g.lastSentY = g.pointerY;
+            sendShellPointer(kPointerMove, g.pointerX, g.pointerY);
+        }
+    }
+    if (wantUp) {
+        g.pointerDown = false;
+        sendShellPointer(kPointerUp, g.pointerX, g.pointerY);
+    }
+}
+
 // Shell mode: pull the newest HZOS XR frame from the SurfaceTexture and draw it into the OpenXR GL swapchain.
 bool drawShell(long frame) {
     if (!g.shellTexture || !g.updateTexImage) return false;
@@ -398,6 +681,10 @@ bool drawShell(long frame) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, g.shellTex);
     glUniform1i(g.shellSample, 0);
+    glUniform2f(g.shellCursorUniform, g.cursorU, g.cursorV);
+    glUniform1f(g.shellCursorOnUniform, g.cursorOnWidget ? 1.0f : 0.0f);
+    glUniform1f(g.shellCursorPressedUniform, (g.pointerDown || g.dragWidget >= 0) ? 1.0f : 0.0f);
+    glUniform1f(g.shellDragUniform, g.dragWidget == 0 ? 1.0f : (g.dragWidget == 1 ? 2.0f : 0.0f));
     glBindBuffer(GL_ARRAY_BUFFER, g.shellVbo);
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(0));
@@ -477,31 +764,48 @@ bool renderFrame(long frame) {
     XrResult result = waitFrame(g.session, nullptr, &state);
     if (XR_SUCCEEDED(result)) result = beginFrame(g.session, nullptr);
     if (XR_FAILED(result)) return check(result, "xrWaitFrame/xrBeginFrame");
-    if (g.shell && !g.shellAnchored) {
-        // This runtime's LOCAL space is not reset per session, so the panel is not put at a fixed LOCAL
-        // spot. On the first valid head pose, face it upright and world-lock it 1.8 m directly ahead of
-        // the wearer at eye level: straight in front when launched from the dock while being worn.
+    if (g.shell) {
+        // Head pose in LOCAL, every frame: anchors the panel on the first valid pose and drives the gaze dot.
         static auto locateHead = XR(xrLocateSpace);
         XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
         const XrSpaceLocationFlags kPoseValid =
             XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
-        if (locateHead && XR_SUCCEEDED(locateHead(g.headSpace, g.view, state.predictedDisplayTime, &head)) &&
-            (head.locationFlags & kPoseValid) == kPoseValid) {
+        const bool headValid = locateHead &&
+            XR_SUCCEEDED(locateHead(g.headSpace, g.view, state.predictedDisplayTime, &head)) &&
+            (head.locationFlags & kPoseValid) == kPoseValid;
+        if (headValid && !g.shellAnchored) {
+            // This runtime's LOCAL space is not reset per session, so the widgets are not put at fixed LOCAL
+            // spots. On the first valid head pose, face both upright 1.8 m ahead at the wearer's yaw: the v71
+            // shell panel centred slightly above eye level and the dock bar below it. Both can be grabbed by
+            // their title strip afterwards and moved in XR.
             const float x = head.pose.orientation.x, y = head.pose.orientation.y, z = head.pose.orientation.z,
                         w = head.pose.orientation.w;
-            // Forward vector of the head quaternion, flattened to heading (yaw about +Y).
             const float forwardX = -2.0f * (x * z + w * y);
             const float forwardZ = 2.0f * (x * x + y * y) - 1.0f;
             const float yaw = atan2f(-forwardX, -forwardZ);
             const float kDistance = 1.8f;
-            g.shellPose.orientation = {0.0f, sinf(yaw * 0.5f), 0.0f, cosf(yaw * 0.5f)};
-            g.shellPose.position = {head.pose.position.x - sinf(yaw) * kDistance, head.pose.position.y,
-                                    head.pose.position.z - cosf(yaw) * kDistance};
+            const XrQuaternionf orientation{0.0f, sinf(yaw * 0.5f), 0.0f, cosf(yaw * 0.5f)};
+            const float fx = -sinf(yaw), fz = -cosf(yaw);
+            const XrVector3f headPos = head.pose.position;
+            g.widgets[0].pose.orientation = orientation;
+            g.widgets[0].widthM = kPanelWidthM;
+            g.widgets[0].heightM = kPanelHeightM;
+            g.widgets[0].pose.position = {headPos.x + fx * kDistance, headPos.y + 0.02f,
+                                          headPos.z + fz * kDistance};
+            g.widgets[1].pose.orientation = orientation;
+            g.widgets[1].widthM = kDockWidthM;
+            g.widgets[1].heightM = kDockHeightM;
+            g.widgets[1].pose.position = {headPos.x + fx * kDistance, headPos.y - 0.683f,
+                                          headPos.z + fz * kDistance};
             g.shellAnchored = true;
-            LOGI("XR shell anchored 1.8 m ahead: head=(%.3f, %.3f, %.3f) yaw=%.1f deg pos=(%.3f, %.3f, %.3f)",
-                 head.pose.position.x, head.pose.position.y, head.pose.position.z, yaw * 57.29578f,
-                 g.shellPose.position.x, g.shellPose.position.y, g.shellPose.position.z);
+            LOGI("XR shell anchored: panel pos=(%.3f, %.3f, %.3f) dock pos=(%.3f, %.3f, %.3f) yaw=%.1f deg",
+                 g.widgets[0].pose.position.x, g.widgets[0].pose.position.y, g.widgets[0].pose.position.z,
+                 g.widgets[1].pose.position.x, g.widgets[1].pose.position.y, g.widgets[1].pose.position.z,
+                 yaw * 57.29578f);
         }
+        if (g.dragWidget >= 0) updateDrag(headValid, head.pose);
+        updateShellCursor(headValid, head.pose);
+        processShellPointer();
     }
     if (state.shouldRender) {
         if (g.shell) {
@@ -521,15 +825,21 @@ bool renderFrame(long frame) {
     for (int i = 0; i < 3; ++i) quads[i].type = XR_TYPE_COMPOSITION_LAYER_QUAD;
     int quadCount = 1;
     if (g.shell) {
-        // HZOS XR Shell: the HZOS Shell + v71 dock (VirtualDisplay -> SurfaceTexture -> external texture -> GL
-        // swapchain image) as one world-locked 16:9 panel 1.8 m ahead of the launch head pose (g.view is LOCAL).
-        const float kWidthMeters = 1.9f;
-        quads[0].space = g.view;
-        quads[0].eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-        quads[0].subImage.swapchain = g.swapchain;
-        quads[0].subImage.imageRect.extent = {kWidth, kHeight};
-        quads[0].pose = g.shellPose;
-        quads[0].size = {kWidthMeters, kWidthMeters * (float)kHeight / (float)kWidth};
+        // HZOS XR Shell: two independent world-locked GL quads sampling sub-rects of the same shell frame:
+        // quads[0] = v71 shell panel + title strip, quads[1] = dock bar + title strip. Each has its own pose
+        // in LOCAL (g.view) and can be grabbed/moved in XR.
+        quadCount = 2;
+        for (int i = 0; i < 2; ++i) {
+            int rx, ry, rw, rh, titleY1;
+            widgetGeometry(i, &rx, &ry, &rw, &rh, &titleY1);
+            quads[i].space = g.view;
+            quads[i].eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+            quads[i].subImage.swapchain = g.swapchain;
+            quads[i].subImage.imageRect.offset = {rx, ry};
+            quads[i].subImage.imageRect.extent = {rw, rh};
+            quads[i].pose = g.widgets[i].pose;
+            quads[i].size = {g.widgets[i].widthM, g.widgets[i].heightM};
+        }
     } else if (g.world && !g.desktop) {
         struct Placement { float x, y, z, yawDeg, w, h; };
         const Placement places[3] = {
@@ -571,10 +881,13 @@ bool renderFrame(long frame) {
     if (frame % 300 == 0) {
         LOGI("frame %ld, shouldRender=%d, xrEndFrame=%d, quads=%d", frame, state.shouldRender, result, quadCount);
         if (g.shell)
-            LOGI("XR shell panel: LOCAL pos=(%.2f, %.2f, %.2f) quat=(%.3f, %.3f, %.3f, %.3f) size 1.9x1.07 m",
-                 g.shellPose.position.x, g.shellPose.position.y, g.shellPose.position.z,
-                 g.shellPose.orientation.x, g.shellPose.orientation.y, g.shellPose.orientation.z,
-                 g.shellPose.orientation.w);
+            LOGI("XR shell widgets: panel pos=(%.2f, %.2f, %.2f) size %.2fx%.2f m | dock pos=(%.2f, %.2f, %.2f) size %.2fx%.2f m | quat=(%.3f, %.3f, %.3f, %.3f)",
+                 g.widgets[0].pose.position.x, g.widgets[0].pose.position.y, g.widgets[0].pose.position.z,
+                 g.widgets[0].widthM, g.widgets[0].heightM,
+                 g.widgets[1].pose.position.x, g.widgets[1].pose.position.y, g.widgets[1].pose.position.z,
+                 g.widgets[1].widthM, g.widgets[1].heightM,
+                 g.widgets[0].pose.orientation.x, g.widgets[0].pose.orientation.y, g.widgets[0].pose.orientation.z,
+                 g.widgets[0].pose.orientation.w);
         if (g.world) {
             static auto locate = XR(xrLocateSpace);
             XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
@@ -612,6 +925,14 @@ void* run(void*) {
 
 }  // namespace
 
+extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeShellKeyDown(JNIEnv*, jobject) {
+    if (g.shell) g.keyDownPending = true;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeShellKeyUp(JNIEnv*, jobject) {
+    if (g.shell) g.keyUpPending = true;
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeSetShellTexture(
     JNIEnv* env, jobject, jobject texture) {
     if (g.shellTexture) env->DeleteGlobalRef(g.shellTexture);
@@ -628,8 +949,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeStar
     g.shell = shell;
     g.world = world || shell; // shell mode is always a LOCAL-space (world-locked) panel
     g.shellAnchored = false;
-    g.shellPose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
-    g.shellPose.position = {0.0f, 0.0f, -1.8f}; // fallback until the first valid head pose anchors it
+    g.dragWidget = -1;
+    g.cursorWidget = -1;
+    g.cursorOnWidget = false;
     LOGI("nativeStart desktop=%d world=%d shell=%d", desktop, world, shell);
     const char* path = env->GetStringUTFChars(runtime, nullptr);
     snprintf(g.runtime, sizeof(g.runtime), "%s", path);

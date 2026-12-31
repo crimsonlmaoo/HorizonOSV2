@@ -461,7 +461,7 @@ def build_apks():
     library = WORK / "libflatxr.so"
     compile_native([HERE / "flatxr/flatxr.cpp"], library, "-I", include, "-llog", "-lEGL", "-lGLESv3", "-landroid", "-ldl",
                    static_cxx=True)
-    dex = build_dex([HERE / "flatxr/FlatXrActivity.java"], "flatxr")
+    dex = build_dex([HERE / "flatxr/FlatXrActivity.java", HERE / "flatxr/ShellKeyReceiver.java"], "flatxr")
     # The runtime's libopenxr_forwardloader.so loads the RuntimeIPC client with dlopen("libripcclient.oculus.so").
     # System apps find it in /system_ext/lib64, a data app's linker namespace does not, so bundle the same staged
     # file in FlatXr's own lib dir (its only non-public dependency is libbinder_ndk.so, which is public).
