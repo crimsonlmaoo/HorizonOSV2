@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.ActivityOptions;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.os.Bundle;
@@ -14,18 +15,20 @@ import android.view.Surface;
 import android.view.WindowManager;
 
 /**
- * Head-locked flat screen through the OpenXR runtime.
+ * OpenXR client for HZOS: a test card (or an Android surface in {@code desktop} mode) and the HZOS XR Shell.
  *
- * <p>Default: a test card. With {@code --ez desktop true} the quad is an Android virtual display instead; the
- * display id is logged so that an app can be started on it. With {@code --ez shell true} ("HZOS XR Shell") the
- * quad is a world-locked panel (LOCAL space) and the virtual display hosts HZOS Shell with the v71 Navigator
- * dock, so the whole desktop is rendered in XR instead of on the flat 2D display.
+ * <p>With {@code --ez shell true} ("HZOS XR Shell") the quad is a world-locked panel (LOCAL space) whose
+ * texture comes from a VirtualDisplay hosting HZOS Shell with the v71 Navigator dock / Library. The
+ * VirtualDisplay renders into this app's own {@link SurfaceTexture}; flatxr.cpp samples that external
+ * texture and draws it into a normal OpenXR GL swapchain quad.
  */
 public final class FlatXrActivity extends Activity {
     private static final String TAG = "FlatXr";
     private static final String RUNTIME = "com.oculus.systemdriver";
     private static final String SHELL_PACKAGE = "org.hzos.shell";
     private static final String SHELL_ACTIVITY = "org.hzos.shell.XrShellActivity";
+    private static final int SHELL_WIDTH = 1920;
+    private static final int SHELL_HEIGHT = 1080;
     /**
      * DisplayManager.VIRTUAL_DISPLAY_FLAG_TRUSTED (system API, value 1 << 10). A public virtual display is
      * untrusted unless this is set, and untrusted displays only accept activities with
@@ -34,6 +37,8 @@ public final class FlatXrActivity extends Activity {
     private static final int VIRTUAL_DISPLAY_FLAG_TRUSTED = 1 << 10;
 
     private VirtualDisplay display; // the system drops the display when this is collected
+    private SurfaceTexture shellTexture; // shell mode: producer side of HZOS XR shell frames
+    private Surface shellSurface; // Surface(shellTexture), kept alive for the VirtualDisplay
     private boolean shell;
 
     static {
@@ -55,12 +60,14 @@ public final class FlatXrActivity extends Activity {
                 return;
             }
         }
+        boolean desktop = getIntent().getBooleanExtra("desktop", false);
         boolean world = getIntent().getBooleanExtra("world", false);
         shell = getIntent().getBooleanExtra("shell", false);
         Log.i(TAG, "runtime library: " + library
                 + (shell ? " (HZOS XR shell, world-locked LOCAL space)"
                         : world ? " (world-locked LOCAL space)" : ""));
-        nativeStart(library, getIntent().getBooleanExtra("desktop", false), world, shell);
+        if (shell) startShellDisplay();
+        nativeStart(library, desktop, world, shell);
     }
 
     @Override
@@ -69,21 +76,29 @@ public final class FlatXrActivity extends Activity {
         nativeStop(); // ends the process, which also releases the virtual display
     }
 
-    /** Called on the render thread with the producer side of the quad's swapchain. */
+    /** Shell mode: VirtualDisplay -> SurfaceTexture (created and attached to GL by flatxr.cpp). */
+    private void startShellDisplay() {
+        shellTexture = new SurfaceTexture(false);
+        shellTexture.setDefaultBufferSize(SHELL_WIDTH, SHELL_HEIGHT);
+        shellSurface = new Surface(shellTexture);
+        // PUBLIC adds AUTO_MIRROR, which needs CAPTURE_VIDEO_OUTPUT unless OWN_CONTENT_ONLY clears it again,
+        // so the display keeps OWN_CONTENT_ONLY. TRUSTED lets org.hzos.shell (another package) launch onto it.
+        display = getSystemService(DisplayManager.class).createVirtualDisplay("HZOS XR shell", SHELL_WIDTH,
+                SHELL_HEIGHT, 200, shellSurface, DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+                        | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY | VIRTUAL_DISPLAY_FLAG_TRUSTED);
+        final int id = display.getDisplay().getDisplayId();
+        Log.i(TAG, "virtual display id: " + id + " (shell)");
+        nativeSetShellTexture(shellTexture);
+        // startActivity() needs a Looper; onCreate is on the main thread.
+        new Handler(Looper.getMainLooper()).post(() -> launchShell(id));
+    }
+
+    /** Desktop test mode: called on the render thread with the producer side of the quad's swapchain. */
     @SuppressWarnings("unused")
     private void onQuadSurface(Surface surface, int width, int height) {
-        // PUBLIC adds AUTO_MIRROR, which needs CAPTURE_VIDEO_OUTPUT unless OWN_CONTENT_ONLY clears it again, so
-        // every data-app display keeps OWN_CONTENT_ONLY. Shell mode adds TRUSTED so that org.hzos.shell (a
-        // different package) is allowed to launch its activity onto the display.
-        int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
-        if (shell) flags |= VIRTUAL_DISPLAY_FLAG_TRUSTED;
-        display = getSystemService(DisplayManager.class).createVirtualDisplay(
-                shell ? "HZOS XR shell" : "HZOS flat", width, height, 200, surface, flags);
-        final int id = display.getDisplay().getDisplayId();
-        Log.i(TAG, "virtual display id: " + id + (shell ? " (shell)" : ""));
-        if (!shell) return;
-        // startActivity() needs a Looper; onQuadSurface arrives on the native render thread.
-        new Handler(Looper.getMainLooper()).post(() -> launchShell(id));
+        display = getSystemService(DisplayManager.class).createVirtualDisplay("HZOS flat", width, height, 200, surface,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY);
+        Log.i(TAG, "virtual display id: " + display.getDisplay().getDisplayId());
     }
 
     private void launchShell(int displayId) {
@@ -99,6 +114,8 @@ public final class FlatXrActivity extends Activity {
             Log.e(TAG, "cannot launch HZOS XR shell on display " + displayId, error);
         }
     }
+
+    private native void nativeSetShellTexture(SurfaceTexture texture);
 
     private native void nativeStart(String runtimeLibrary, boolean desktop, boolean world, boolean shell);
 

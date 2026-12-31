@@ -3,12 +3,17 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <android/log.h>
+#include <errno.h>
+#ifndef GL_TEXTURE_EXTERNAL_OES
+#define GL_TEXTURE_EXTERNAL_OES 0x8D65
+#endif
 #include <dlfcn.h>
 #include <jni.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 
 #define XR_NO_PROTOTYPES
@@ -31,7 +36,7 @@ struct App {
     char runtime[1024];
     bool desktop;
     bool world; // test card anchored in LOCAL space (6DoF) instead of head-locked VIEW space
-    bool shell; // HZOS XR Shell: Android surface swapchain showing HZOS Shell on a world-locked panel (LOCAL)
+    bool shell; // HZOS XR Shell: HZOS Shell drawn on a world-locked GL quad (LOCAL) from a SurfaceTexture
     pthread_t thread;
     volatile bool stop;
     bool running;
@@ -46,6 +51,14 @@ struct App {
     XrSwapchain swapchain;
     XrSwapchainImageOpenGLESKHR images[8];
     GLuint framebuffer;
+    // Shell mode: Java SurfaceTexture fed by the HZOS XR VirtualDisplay, sampled as an external OES texture
+    // and drawn into the GL swapchain (the runtime's own xrCreateSwapchainAndroidSurfaceKHR path calls old
+    // SurfaceTexture entry points that do not exist on Android 14 and are stubbed by xrshim).
+    jobject shellTexture;
+    JNIEnv* shellEnv;
+    jmethodID updateTexImage;
+    GLuint shellTex, shellProgram, shellVbo;
+    GLint shellSample;
     bool begun;
     EGLDisplay display;
     EGLConfig config;
@@ -140,13 +153,13 @@ bool createInstance() {
     if (!listed) {
         // This runtime's enumerate call reports nothing before the instance exists; the GLES path is core to it.
         hasGles = true;
-        hasSwapchain = g.desktop || g.shell;
+        hasSwapchain = g.desktop;
     }
     const char* extensions[3];
     uint32_t extensionCount = 0;
     if (hasCreateInstance) extensions[extensionCount++] = XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME;
     if (hasGles) extensions[extensionCount++] = XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME;
-    if ((g.desktop || g.shell) && hasSwapchain)
+    if (g.desktop && hasSwapchain)
         extensions[extensionCount++] = XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME;
     LOGI("enabling %u extensions (create_instance=%d gles=%d swapchain=%d)", extensionCount, hasCreateInstance,
          hasGles, hasSwapchain);
@@ -177,6 +190,97 @@ bool createEgl() {
     if (count && eglMakeCurrent(g.display, surface, surface, g.context)) return true;
     LOGE("EGL setup failed: %#x", eglGetError());
     return false;
+}
+
+bool compileShader(GLenum type, const char* source, GLuint* out) {
+    GLuint shader = glCreateShader(type);
+    glShaderSource(shader, 1, &source, nullptr);
+    glCompileShader(shader);
+    GLint ok = 0;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512] = "";
+        glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
+        LOGE("shell shader compile failed: %s", log);
+        glDeleteShader(shader);
+        return false;
+    }
+    *out = shader;
+    return true;
+}
+
+// Shell mode: the HZOS XR VirtualDisplay writes into the app's own Java SurfaceTexture (a real Android 14
+// GLConsumer, unlike the runtime's old SurfaceTexture ABI). Attach it to an external OES texture in this
+// process's GL context, sample it in a full-screen pass and draw that into the normal OpenXR GL swapchain.
+bool createShellRenderer(JNIEnv* env) {
+    if (!g.shellTexture) {
+        LOGE("shell SurfaceTexture is missing");
+        return false;
+    }
+    glGenTextures(1, &g.shellTex);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, g.shellTex);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    static const char* kVertex =
+        "#version 300 es\n"
+        "layout(location = 0) in vec2 aPos;\n"
+        "layout(location = 1) in vec2 aUv;\n"
+        "out vec2 vUv;\n"
+        "void main() { vUv = aUv; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+    static const char* kFragment =
+        "#version 300 es\n"
+        "#extension GL_OES_EGL_image_external_essl3 : require\n"
+        "precision mediump float;\n"
+        "uniform samplerExternalOES uTex;\n"
+        "in vec2 vUv;\n"
+        "out vec4 oColor;\n"
+        "void main() { oColor = texture(uTex, vUv); }\n";
+    GLuint vertex = 0, fragment = 0;
+    if (!compileShader(GL_VERTEX_SHADER, kVertex, &vertex) ||
+        !compileShader(GL_FRAGMENT_SHADER, kFragment, &fragment))
+        return false;
+    g.shellProgram = glCreateProgram();
+    glAttachShader(g.shellProgram, vertex);
+    glAttachShader(g.shellProgram, fragment);
+    glLinkProgram(g.shellProgram);
+    GLint linked = 0;
+    glGetProgramiv(g.shellProgram, GL_LINK_STATUS, &linked);
+    glDeleteShader(vertex);
+    glDeleteShader(fragment);
+    if (!linked) {
+        LOGE("shell program link failed");
+        return false;
+    }
+    g.shellSample = glGetUniformLocation(g.shellProgram, "uTex");
+    // Clip-space quad. UV v=0 is the top row of the GraphicBuffer, so it maps to the top of the panel.
+    static const float kQuad[] = {
+        -1.0f, -1.0f, 0.0f, 1.0f,
+         1.0f, -1.0f, 1.0f, 1.0f,
+        -1.0f,  1.0f, 0.0f, 0.0f,
+         1.0f,  1.0f, 1.0f, 0.0f,
+    };
+    glGenBuffers(1, &g.shellVbo);
+    glBindBuffer(GL_ARRAY_BUFFER, g.shellVbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kQuad), kQuad, GL_STATIC_DRAW);
+
+    jclass cls = env->GetObjectClass(g.shellTexture);
+    g.updateTexImage = env->GetMethodID(cls, "updateTexImage", "()V");
+    jmethodID attach = env->GetMethodID(cls, "attachToGLContext", "(I)V");
+    if (!g.updateTexImage || !attach) {
+        LOGE("SurfaceTexture JNI methods missing");
+        return false;
+    }
+    env->CallVoidMethod(g.shellTexture, attach, static_cast<jint>(g.shellTex));
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+        return false;
+    }
+    LOGI("shell GL renderer ready: external texture %u program %u glError=%#x", g.shellTex, g.shellProgram,
+         glGetError());
+    return true;
 }
 
 bool createSession(JNIEnv* env) {
@@ -216,8 +320,8 @@ bool createSession(JNIEnv* env) {
     XrSwapchainCreateInfo chain{XR_TYPE_SWAPCHAIN_CREATE_INFO};
     chain.width = kWidth;
     chain.height = kHeight;
-    if (g.desktop || g.shell) {
-        // Surface-backed composition layer: Android (SurfaceFlinger / VirtualDisplay) fills the swapchain images.
+    if (g.desktop) {
+        // Surface-backed composition layer (desktop test): Android fills the swapchain images.
         jobject surface = nullptr;
         if (!check(XR(xrCreateSwapchainAndroidSurfaceKHR)(g.session, &chain, &g.swapchain, &surface),
                    "xrCreateSwapchainAndroidSurfaceKHR"))
@@ -242,6 +346,7 @@ bool createSession(JNIEnv* env) {
                "xrEnumerateSwapchainImages"))
         return false;
     glGenFramebuffers(1, &g.framebuffer);
+    if (g.shell) return createShellRenderer(env);
     return true;
 }
 
@@ -264,6 +369,76 @@ void drawTestCard(uint32_t image, long frame) {
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glFlush();
+}
+
+// Shell mode: pull the newest HZOS XR frame from the SurfaceTexture and draw it into the OpenXR GL swapchain.
+bool drawShell(long frame) {
+    if (!g.shellTexture || !g.updateTexImage) return false;
+    g.shellEnv->CallVoidMethod(g.shellTexture, g.updateTexImage);
+    if (g.shellEnv->ExceptionCheck()) {
+        g.shellEnv->ExceptionDescribe();
+        g.shellEnv->ExceptionClear();
+    }
+    static auto acquire = XR(xrAcquireSwapchainImage);
+    static auto waitImage = XR(xrWaitSwapchainImage);
+    static auto release = XR(xrReleaseSwapchainImage);
+    uint32_t image = 0;
+    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
+    if (XR_FAILED(acquire(g.swapchain, nullptr, &image)) || XR_FAILED(waitImage(g.swapchain, &wait))) {
+        LOGE("shell swapchain acquire failed");
+        return false;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, g.framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g.images[image].image, 0);
+    glViewport(0, 0, kWidth, kHeight);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(g.shellProgram);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, g.shellTex);
+    glUniform1i(g.shellSample, 0);
+    glBindBuffer(GL_ARRAY_BUFFER, g.shellVbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(0));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisableVertexAttribArray(0);
+    glDisableVertexAttribArray(1);
+    if (frame % 300 == 0) {
+        unsigned char pixels[64 * 4];
+        glReadPixels(64, kHeight / 2, 64, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        unsigned sum = 0, peak = 0;
+        for (unsigned char value : pixels) {
+            sum += value;
+            if (value > peak) peak = value;
+        }
+        LOGI("shell frame %ld: image %u sample mean=%.1f pixels_max=%u glError=%#x", frame, image,
+             sum / static_cast<float>(sizeof(pixels)), peak, glGetError());
+        // Debug: debug.hzos.xr.shell_dump=1 writes the composed XR panel once (bottom-up RGBA, 1920x1080).
+        char dump[PROP_VALUE_MAX] = "";
+        if (frame == 300 && __system_property_get("debug.hzos.xr.shell_dump", dump) > 0 && dump[0] == '1') {
+            unsigned char* buffer = static_cast<unsigned char*>(malloc(kWidth * kHeight * 4));
+            if (buffer) {
+                glReadPixels(0, 0, kWidth, kHeight, GL_RGBA, GL_UNSIGNED_BYTE, buffer);
+                const char* path = "/data/user/0/com.hzos.flatxr/cache/flatxr_shell_frame.rgba";
+                FILE* file = fopen(path, "wb");
+                if (file) {
+                    fwrite(buffer, 1, kWidth * kHeight * 4, file);
+                    fclose(file);
+                    LOGI("shell frame dumped to %s", path);
+                } else {
+                    LOGE("shell frame dump failed: %s", strerror(errno));
+                }
+                free(buffer);
+            }
+        }
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glFlush();
+    release(g.swapchain, nullptr);
+    return true;
 }
 
 void pollEvents() {
@@ -328,12 +503,16 @@ bool renderFrame(long frame) {
                  g.shellPose.position.x, g.shellPose.position.y, g.shellPose.position.z);
         }
     }
-    if (!g.desktop && !g.shell && state.shouldRender) {
-        uint32_t image = 0;
-        XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
-        if (XR_SUCCEEDED(acquire(g.swapchain, nullptr, &image)) && XR_SUCCEEDED(waitImage(g.swapchain, &wait))) {
-            drawTestCard(image, frame);
-            release(g.swapchain, nullptr);
+    if (state.shouldRender) {
+        if (g.shell) {
+            if (!drawShell(frame)) return false;
+        } else if (!g.desktop) {
+            uint32_t image = 0;
+            XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
+            if (XR_SUCCEEDED(acquire(g.swapchain, nullptr, &image)) && XR_SUCCEEDED(waitImage(g.swapchain, &wait))) {
+                drawTestCard(image, frame);
+                release(g.swapchain, nullptr);
+            }
         }
     }
     // One quad in VIEW space (default / desktop). In world mode the same test card is shown on three quads at
@@ -342,8 +521,8 @@ bool renderFrame(long frame) {
     for (int i = 0; i < 3; ++i) quads[i].type = XR_TYPE_COMPOSITION_LAYER_QUAD;
     int quadCount = 1;
     if (g.shell) {
-        // HZOS XR Shell: the HZOS Shell + v71 dock (drawn by an Android VirtualDisplay into the swapchain surface)
-        // as one world-locked 16:9 panel 1.8 m ahead of the head pose when the session opened (g.view is LOCAL).
+        // HZOS XR Shell: the HZOS Shell + v71 dock (VirtualDisplay -> SurfaceTexture -> external texture -> GL
+        // swapchain image) as one world-locked 16:9 panel 1.8 m ahead of the launch head pose (g.view is LOCAL).
         const float kWidthMeters = 1.9f;
         quads[0].space = g.view;
         quads[0].eyeVisibility = XR_EYE_VISIBILITY_BOTH;
@@ -412,6 +591,7 @@ bool renderFrame(long frame) {
 void* run(void*) {
     JNIEnv* env = nullptr;
     g.vm->AttachCurrentThread(&env, nullptr);
+    g.shellEnv = env;
     if (loadRuntime() && createInstance() && createSession(env)) {
         LOGI("waiting for the session to become ready");
         long frame = 0;
@@ -431,6 +611,12 @@ void* run(void*) {
 }
 
 }  // namespace
+
+extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeSetShellTexture(
+    JNIEnv* env, jobject, jobject texture) {
+    if (g.shellTexture) env->DeleteGlobalRef(g.shellTexture);
+    g.shellTexture = texture ? env->NewGlobalRef(texture) : nullptr;
+}
 
 extern "C" JNIEXPORT void JNICALL Java_com_hzos_flatxr_FlatXrActivity_nativeStart(JNIEnv* env, jobject activity,
                                                                                  jstring runtime, jboolean desktop,

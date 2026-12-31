@@ -84,18 +84,24 @@ class DockGeometryHarness {
         self.assertIn("dockReady && !xrHost ? View.VISIBLE : View.GONE", shell)
         self.assertIn('intent.putExtra("shell", true)', shell)
         self.assertIn("launching HZOS Flat XR in XR shell mode (shell=true)", shell)
-        # FlatXr: shell extra -> nativeStart(..., shell), PUBLIC-only display, launch XrShellActivity on it.
+        # FlatXr: shell extra -> SurfaceTexture + VirtualDisplay host XrShellActivity on it; GL renderer in native.
         self.assertIn('getBooleanExtra("shell", false)', host)
-        self.assertIn("nativeStart(library, getIntent().getBooleanExtra(\"desktop\", false), world, shell)", host)
+        self.assertIn("new SurfaceTexture(false)", host)
         self.assertIn("VIRTUAL_DISPLAY_FLAG_TRUSTED = 1 << 10", host)
-        self.assertIn("if (shell) flags |= VIRTUAL_DISPLAY_FLAG_TRUSTED;", host)
+        self.assertIn("| VIRTUAL_DISPLAY_FLAG_TRUSTED", host)
         self.assertIn('new ComponentName(SHELL_PACKAGE, SHELL_ACTIVITY)', host)
         self.assertIn("options.setLaunchDisplayId(displayId)", host)
-        # flatxr.cpp: shell uses the surface-backed swapchain and a single world-locked LOCAL quad.
+        self.assertIn("nativeSetShellTexture(shellTexture)", host)
+        # flatxr.cpp: shell samples the SurfaceTexture as an external OES texture into the normal GL swapchain
+        # (the runtime's old SurfaceTexture ABI for xrCreateSwapchainAndroidSurfaceKHR is stubbed on Android 14).
         self.assertIn("jboolean shell)", client)
         self.assertIn("g.world = world || shell", client)
         self.assertIn("if (g.shell) {", client)
-        self.assertIn("XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME", client)
+        self.assertIn("createShellRenderer(env)", client)
+        self.assertIn("samplerExternalOES", client)
+        self.assertIn("attachToGLContext", client)
+        self.assertIn("drawShell(frame)", client)
+        self.assertIn("nativeSetShellTexture", client)
         # Shell panel is anchored upright 1.8 m ahead of the first valid head pose (runtime LOCAL persists).
         self.assertIn("if (g.shell && !g.shellAnchored)", client)
         self.assertIn("XR shell anchored 1.8 m ahead", client)
