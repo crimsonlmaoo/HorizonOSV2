@@ -543,3 +543,10 @@ all boots were `fastboot boot` (temporary) or normal reboot; slot stayed `a`.
   + tracking commit; docs/TRACKING_BRINGUP.md, docs/DOCK_XR_TRACKING.md, docs/XR_BRINGUP.md updated.
 
 - 2026-12-30 (device round 9) - Tracking PAL/control endpoint experiments (parent + offline agent): (a) `persist.ovr.tracking.handtracking.use_pal true` (now set on early-boot by xr/init/hzxr_memorybroker.rc) makes trackingservice publish horizonos.perception.handtracking.{IHandTrackingControl,IHandTrackingStreamedOutput,IHandTrackingDiscreteOutput}/default at boot; runtime still reports hands disabled and its PAL path falls back to OSSDK because horizonos.perception.tracking.ITrackedDataSource.hands.so is not shipped in the device or v2.10 OTA; (b) mrsystemservice staging reverted (aborts on unknown calibration device name / MrEngine_start enum range); (c) direct Binder probes of IHandTrackingControl txns 1-4 succeed but do not activate the hand engine. Hand tracking still disabled; docs/HAND_TRACKING_VROS.md updated. Commits d6fab40, 6615bd7 + docs.
+
+- 2026-12-30 (device round 10) - MR system service runs: setting ro.product.device=hollywood in memory (setro in hzxr.sh
+  quest_model) makes stock v2.10 mrsystemservice start and register IMrSystemService + RuntimeIPC servers
+  MrSystemServiceIPCServer/MrServiceIPCServer/OpenXrSupportServer; hzxr.sh start spawns it after runtime init and the runtime
+  connects to MRSS successfully. Combined with use_pal=true (IHandTrackingControl etc. published) and the hand prefs seed,
+  the runtime still loops "expecting response from VROS"/modality timeout and the hand engine stays CREATED/zero. Hand
+  tracking remains the one open item; all XR/6DoF/dock/Library work stays verified.

@@ -56,9 +56,15 @@ writable() { # system_ext can be a mount of its own
 }
 
 quest_model() {
-    [ "$(getprop ro.product.model)" = "Quest 2" ] && return
     chmod 0755 "$HERE/tools/setro"
-    "$HERE/tools/setro" ro.product.model "Quest 2" && echo "ro.product.model is now '$(getprop ro.product.model)' until reboot"
+    if [ "$(getprop ro.product.model)" != "Quest 2" ]; then
+        "$HERE/tools/setro" ro.product.model "Quest 2" && echo "ro.product.model is now '$(getprop ro.product.model)' until reboot"
+    fi
+    # The v2.10 mrsystemservice/libmrengine derives its MR device name from ro.product.device. On the GSI that is
+    # "tdgsi_arm64_ab" -> "Unknown device name" fatal; "hollywood" is accepted and lets mrsystemservice start.
+    if [ "$(getprop ro.product.device)" != "hollywood" ]; then
+        "$HERE/tools/setro" ro.product.device "hollywood" && echo "ro.product.device is now '$(getprop ro.product.device)' until reboot"
+    fi
 }
 
 case "$1" in
@@ -253,6 +259,15 @@ start)
         [ $i -gt 3 ] && [ -z "$(pidof com.oculus.vrruntimeservice)" ] && { echo "the runtime process died"; break; }
     done
     logcat -d -s HzosXrRuntime | tail -2
+    # Mixed Reality system service (stock late_start user system): with ro.product.device=hollywood it starts,
+    # registers oculus.internal.IMrSystemService and hosts the RuntimeIPC servers MrSystemServiceIPCServer /
+    # MrServiceIPCServer / OpenXrSupportServer. Started after the runtime is up so its RuntimeServiceServer
+    # client connects; the runtime picks up the server through the broker. libmrengine.so + libperfetto_telemetry.so
+    # live in /data (hzlibs) because the system_ext image cannot take more data blocks.
+    mkdir -p /data/misc/mrsystemservice
+    chmod 0775 /data/misc/mrsystemservice
+    chown system:system /data/misc/mrsystemservice
+    spawn mrsystemservice env LD_LIBRARY_PATH=$HERE/hzlibs:$SYSEXT/lib64:/system/lib64:/vendor/lib64 $SYSEXT/bin/hzxr_mrsystemservice
     exec sh "$0" status
     ;;
 
@@ -273,7 +288,7 @@ client)
     ;;
 
 status)
-    for name in settingsserver vrfocusserver ipchelper vwrstub vrdevice runtimeipcbroker; do
+    for name in settingsserver vrfocusserver ipchelper vwrstub vrdevice runtimeipcbroker mrsystemservice; do
         running $name && echo "up    $name" || { echo "DOWN  $name"; tail -2 "$HERE/$name.log" 2>/dev/null; }
     done
     pid=$(pidof com.oculus.vrruntimeservice)
@@ -285,7 +300,7 @@ status)
 
 stop)
     am force-stop com.hzos.flatxr; am stop-service -n $SERVICE >/dev/null 2>&1; am force-stop $RUNTIME
-    for name in runtimeipcbroker vrdevice ipchelper vwrstub vrfocusserver settingsserver; do halt $name; done
+    for name in mrsystemservice runtimeipcbroker vrdevice ipchelper vwrstub vrfocusserver settingsserver; do halt $name; done
     if [ -d /data/oculus/preferences.v71 ]; then
         rm -rf /data/oculus/preferences.v210; mv /data/oculus/preferences /data/oculus/preferences.v210
         mv /data/oculus/preferences.v71 /data/oculus/preferences

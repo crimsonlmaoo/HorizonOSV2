@@ -420,3 +420,24 @@ observed.
   runtime's OSSDK status (the VROS response the runtime waits for), and whether `mr_service_connected`
   (MrSystemService / MrSystemServiceIPCServer) is a prerequisite. `mrsystemservice` itself is not usable here
   (fatal on the calibration device name, deterministic MrEngine_start abort afterwards).
+
+## Parent device experiment log (round 5): MR service runs with ro.product.device=hollywood
+
+- Root cause of `Fatal error: Unknown device name 24.`: `mrsystemservice`/`libmrengine` derives its MR device name from
+  `ro.product.device`. On the GSI that is `tdgsi_arm64_ab` -> "Unknown device name"; setting
+  `ro.product.device=hollywood` in memory (`tools/setro`, done in `hzxr.sh quest_model` before the daemons start) makes
+  it start normally: `MrSystemService: [oculus.internal.IMrSystemService]` is registered, it hosts the RuntimeIPC servers
+  `MrSystemServiceIPCServer`, `MrServiceIPCServer`, `OpenXrSupportServer`, and logs `MRSS` calibration warnings
+  (`CalibrationClient: Calibration unsuccessful; status code is 2/3`, continues running).
+- `xr/stage.py` stages `mrsystemservice` again (DAEMONS -> `hzxr_mrsystemservice`; `libmrengine.so` + `libperfetto_telemetry.so`
+  in `stage/hzlibs`, loaded through `LD_LIBRARY_PATH`); `hzxr.sh start` spawns it after the runtime init wait, so the
+  runtime finds the endpoint on its next retry.
+- Fresh GSI boot + `hzxr.sh start` (`use_pal=true` persistent, `ro.product.device=hollywood` via setro): runtime connects
+  `MrSystemServiceIPCServer` (`RipcClientConnection ... SUCCESS`, `PerformanceManagerMRServiceFeatureFidelity: Successfully
+  connected to MRSS`). Handtracking perception services (`IHandTrackingControl/default`, `IHandTrackingStreamedOutput/default`,
+  `IHandTrackingDiscreteOutput/default`) are registered at boot. `trackingservice` also hosts `MapperOperationsServer`.
+- Despite all of that, the runtime still loops `Setting pref store signal to Hands expecting response from VROS` /
+  `pending modality OS change timed out` every 5 s, `OSHandDataQuerier` logs `HANDTRACKING PAL: broker failed (status=-1),
+  falling back to OSSDK`, and the tracker hand state stays `CREATED`, `frequency_mode "zero"`, `camera_fps 0`,
+  `mr_service_connected false`. So MRSS connectivity and the Binder control endpoint are both up but neither answers
+  the hand-mode request; the missing VROS hand-enable response is still unidentified.

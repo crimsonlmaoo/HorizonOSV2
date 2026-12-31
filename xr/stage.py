@@ -56,12 +56,23 @@ DAEMONS = {  # stock binary -> name on the GSI
     "vrfocusserver": "hzxr_vrfocusserver",
     "vrdevicemanagerserver": "hzxr_vrdevicemanagerserver",
     "runtimeipcbroker": "hzxr_runtimeipcbroker",
+    # Mixed Reality system service: with ro.product.device=hollywood it starts, registers the MrSystemService
+    # Binder service and hosts the RuntimeIPC servers MrSystemServiceIPCServer / MrServiceIPCServer /
+    # OpenXrSupportServer (device-verified 2026-12-30).
+    "mrsystemservice": "hzxr_mrsystemservice",
 }
 # dlopen()ed by name from the runtime, libossdk or its lazy loader.
 DLOPEN = ("libossdk.oculus.so", "libripcclient.oculus.so", "libruntimeipcservice.so",
           "libosndk.libripcmanager.lazy.so", "libosndk.lazy.so", "libtrackingserviceclients.so",
+          # dlopen()ed by hzxr_mrsystemservice; hosts MrSystemServiceIPCServer / MrServiceIPCServer.
+          "libmrengine.so",
           # v2.10 framework-side memory broker implementation: loaded by hzxr_memorybroker (see tools/memorybroker_daemon.cpp)
           "libmemorybroker.so")
+# Large v2.10 libs used only by hzxr_mrsystemservice (libmrengine.so hosts the MR RuntimeIPC servers; it is
+# dlopen()ed and libperfetto_telemetry.so is its DT_NEEDED). The GSI system_ext ext4 image has no free data
+# blocks, so these are staged under stage/hzlibs and pushed to /data/local/tmp/hzxr/hzlibs; hzxr.sh start puts
+# that directory first in LD_LIBRARY_PATH for mrsystemservice.
+HZLIBS = ("libmrengine.so", "libperfetto_telemetry.so")
 CONFIG = ("system/system/etc/device_props.json", "system/system/etc/display.conf")
 FRAMEWORK_JARS = ("com.oculus.os.platform.jar", "hzos-framework.jar")
 SHIM, FMQ, STOCK_OSNDK = "log.so", "fmq.so", "lazy.so"  # suffixes of liblog.so, libfmq.so, libosndk.lazy.so
@@ -166,6 +177,10 @@ def build_libs():
     if tree.exists():
         shutil.rmtree(tree)
     (tree / "lib64").mkdir(parents=True)
+    hzlibs = STAGE / "hzlibs"
+    if hzlibs.exists():
+        shutil.rmtree(hzlibs)
+    hzlibs.mkdir(parents=True)
 
     def stock_library(name):
         for path in (f"system_ext/lib64/{name}", f"system/system/lib64/{name}"):
@@ -248,6 +263,9 @@ def build_libs():
         for patch in patches:
             files[name] = elfpatch.patch_code(files[name], *patch)
     for name, data in files.items():
+        if name in HZLIBS:
+            write(hzlibs / name, data)
+            continue
         write(tree / ("bin" if name in DAEMONS.values() else "lib64") / name, data)
     compile_native([HERE / "shim/osndk_surface.cpp"], tree / "lib64/libosndk.lazy.so", "-Wl,-soname,libosndk.lazy.so",
                    "-Wl,--unresolved-symbols=ignore-all", "-Wl,--no-as-needed", tree / "lib64" / STOCK_OSNDK, "-llog",
@@ -276,7 +294,9 @@ def needed_stubs(soname):
 
 def link_check(tree, gsi, driver):
     """Walk every root's DT_NEEDED closure the way bionic does with RTLD_NOW."""
-    staged = {p.name: Elf(p.read_bytes()) for p in (*(tree / "lib64").iterdir(), *(tree / "bin").iterdir())}
+    hzlibs = STAGE / "hzlibs"
+    staged = {p.name: Elf(p.read_bytes()) for p in (*(tree / "lib64").iterdir(), *(tree / "bin").iterdir(),
+                                                     *(hzlibs.iterdir() if hzlibs.is_dir() else ()))}
     bundled = {n.rsplit("/", 1)[1]: Elf(driver.read(n)) for n in driver.namelist() if n.startswith("lib/arm64-v8a/")}
     unresolved = {}
     for root in (*staged, *bundled):
