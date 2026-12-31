@@ -2,18 +2,30 @@
 
 ## Finding
 
-The runtime does request Hands. The request is not being acknowledged by the
-tracking control path: the runtime keeps reporting control status **hands
-disabled**, while the tracker remains in `CREATED` with zero hand frames and
-zero hand-pipeline FPS. The two preference values are present in their
-respective databases, and the runtime logs that its hand-enable bit is already
-1. Setting the values again does not start the tracking engine.
+The runtime sends a Hands modality request and still receives a disabled
+control status. The follow-up PAL test set
+`persist.ovr.tracking.handtracking.use_pal=true`. After that, `trackingservice`
+published `horizonos.perception.handtracking.IHandTrackingControl/default`,
+`IHandTrackingStreamedOutput/default`, and `IHandTrackingDiscreteOutput/default`
+(see `svc_pal2.txt`). The runtime nevertheless continued to report hands
+disabled, and the hand tracker stayed in `CREATED` with zero frames and zero
+pipeline FPS.
 
-The runtime cannot connect to `MrSystemServiceIPCServer` because the newly
-staged stock `mrsystemservice` exits with `Unknown device name 24`. Static
-tracing ties that value to an unsupported calibration-JSON device name. The
-runtime also sees no hand-control acknowledgement. Do not add a guessed
-`vros_signal` database row or patch the runtime to pretend tracking started.
+The most concrete new failure is in the runtime's PAL hand-data lookup. The
+runtime asks FpHalBroker for
+`horizonos.perception.tracking.ITrackedDataSource.hands.so`; the device log
+shows `dlopen` failing in both the sphal and default namespaces, then
+`OSHandDataQuerier` explicitly falling back to OSSDK. This proves the PAL
+provider cannot load in the current image. It is a high-confidence PAL-path
+failure, but not yet proof that it is the only blocker: the OSSDK fallback also
+produced no hand frames, and the runtime still reported the tracking service's
+control status as disabled.
+
+The separate `MrSystemServiceIPCServer` failure remains unresolved. The hand
+dump also reports `mr_service_connected=false`. There is no direct evidence
+that the MR service is required for hand control, but it could affect the
+OSSDK fallback and should not be ruled out until the missing PAL provider is
+resolved.
 
 ## Evidence and call path
 
@@ -59,7 +71,7 @@ Together these show a control interface and a separate data interface, but do
 not prove which exact Binder/RIPC transaction updates the runtime's cached
 control enum.
 
-### What “pref store” means here
+### What the pref store means here
 
 There are two different layers with similar names:
 
@@ -68,18 +80,27 @@ There are two different layers with similar names:
    values. On the current image, `hand_tracking_enabled` is system-scope
    (`scope=0`, `system.db`); the opt-in and manual request are cross-user
    (`scope=2`, `user0.db`).
-2. The log phrase “Setting pref store signal to Hands” is emitted by the
-   runtime's `ControllerHandsTransitionObserver` and uses its
-   `InputPreferenceStore` object. The code passes the modality string through
-   that abstraction and then waits for the separate HandTrackingControl
-   status. The native store's backing transport is unresolved from this ELF;
-   no evidence shows a `vros_signal` row in either database, a file named
-   `vros_signal`, or a MemoryBroker region with that name.
+2. `Setting pref store signal to Hands` is emitted by the runtime's
+   `ControllerHandsTransitionObserver`. At `0x606174` it passes the modality
+   through the native `InputPreferenceStore` object at `[x19+0x30]`. This is
+   not a direct write to a named MemoryBroker region. The backing transport is
+   unresolved; the string `vros_signal` does not establish a SQLite key or a
+   file.
+3. The observer separately obtains a VROS hand-control status. At `0x5526a0`
+   it calls a virtual getter at slot `+0x48` on the service-hand-state object,
+   compares the returned enum with its cached value at `[x26+0xaa8]`, and then
+   emits the enabled/disabled logs. This is not a direct read of a pose ring
+   or a status bit inferred from incoming poses. The getter's concrete
+   transport is not recovered.
 
-The current `SetHandTrackingEnabled to 1 but it is already 1` warning means
-the persisted/runtime enable bit is already high. It does not mean the tracker
-accepted the hand-mode request. Do not add `vros_signal` to `system.db` or
-`user0.db` without finding a schema and reader for it.
+The `SetHandTrackingEnabled to 1 but it is already 1` warning means the
+persisted/runtime enable bit is already high. It does not mean the tracker
+accepted the hand-mode request. The now-published Android control service and
+the PAL `ITrackedDataSource` shared library are separate endpoints; neither
+name proves that the preference-store setter writes to that endpoint.
+
+Do not add `vros_signal` to either database without finding a schema and
+reader for it.
 
 ## Tracker start gates
 
@@ -98,24 +119,24 @@ libraries in the same temp directory.
   requested, disable cameras?` messages. Engine activation and camera
   configuration are separate from the existence of a `HandTrackingStream`
   mapping.
-- The unset property selectors are not a strong current candidate. The
-  `trackingservice` property loader at `0x3717a0` reads
-  `persist.ovr.tracking.handtracking.use_pal` and
+- The PAL selector has now been tested. The parent set
+  `persist.ovr.tracking.handtracking.use_pal=true`; after reboot,
+  `trackingservice` published the three `horizonos.perception.handtracking`
+  services. This is direct device evidence that the selector changes the
+  active service set, although the exact code path from the property to the
+  optional Binder implementation is unresolved. The distinct runtime PAL
+  tracked-data-source module still fails to load. The property loader at
+  `0x3717a0` also reads
   `persist.device_config.hzos_vendor_native.oculus_mobile_handtracking_pal_data_source`.
-  The loader at `0x3719b4` reads
-  `persist.device_config.aconfig_flags.perception.hzos.perception.access.flags.hand_tracking_legacy_enabled`
-  with a boolean default argument of `1`; the injection selector at `0x3716f8`
-  defaults to `0`. With the properties unset, there is no offline basis to
-  force PAL or injection mode, and the legacy selector appears enabled by
-  default. Leave all of these unset for the first control-path test.
-- Parent's live dump has `frequency_mode="zero"`,
-  `camera_fps=0.0`, `num_frames_received_hand=0`,
-  `running_assets_initialized=false`, and `state_translator="CREATED"`. An
-  earlier capture reports four camera IDs at about 60 FPS in SensorService
-  and the tracker logs show four hand cameras configured. Those are useful
-  signs that the camera/provider stack exists, but they do not prove that
-  hand frames reached the UnifiedHandBodyEngine. The current evidence points
-  to “not activated / no control acknowledgement” before algorithm work.
+  The legacy selector at `0x3719b4` has a boolean default of `1`; the injection
+  selector at `0x3716f8` defaults to `0`. Do not change these other selectors
+  in the same experiment.
+- The latest hand dump has `frequency_mode="zero"`, `camera_fps=0.0`,
+  `num_frames_received_hand=0`, `running_assets_initialized=false`,
+  `state_translator="CREATED"`, and `mr_service_connected=false`. Earlier
+  captures report four camera IDs at about 60 FPS in SensorService and four
+  hand cameras configured in tracking logs. Those signs show the camera
+  provider exists, but not that hand frames reached `UnifiedHandBodyEngine`.
 - Head pose and 6DoF are live with the MemoryBroker patches in place. That
   makes a general broker-registration failure less likely; it does not prove
   the HAND_TRACKER region's status/control path is correct.
@@ -131,8 +152,8 @@ into service construction.
 The direct call site found is `0x179338`. Its setup names `worldTracking` at
 `0x1792ac` and stores `1` to source byte `[sp+4]` at `0x1792c4`. Copy helper
 `0x15480c` copies that byte from `[x1+4]` to destination `[x0+6]` at
-`0x154834`/`0x15483c`. This traced call therefore supplies `1` to the gate.
-It does not read a PAL selector or `trackingservice.cfg` to decide the byte.
+`0x154834`/`0x15483c`. This traced call supplies `1` to the gate. It does not
+read a PAL selector or `trackingservice.cfg` to decide the byte.
 
 The `trackingservice.cfg` name is referenced at `0x38f4e4` by a config loader
 which logs the selected file and priority-policy fields such as
@@ -140,90 +161,179 @@ which logs the selected file and priority-policy fields such as
 identified hand-service enable file. Do not create or edit it to force hand
 registration.
 
-The parent’s service list lacks
-`horizonos.perception.handtracking.IHandTrackingControl/default`, which
-conflicts with the true byte in the traced construction path. The log names
-`HandTrackingService`; its exact relationship to that Binder service name is
-not proven by a direct string xref. Capture the registration log and later
-`ServiceHost Registering` lines to determine whether the path is skipped, a
-different config instance is used, or Binder publication fails after
-construction:
+The initial boot's service list lacked
+`horizonos.perception.handtracking.IHandTrackingControl/default`, despite the
+traced constructor path supplying a true byte to the registration gate. After
+the PAL-selector follow-up, `svc_pal2.txt` lists the control service and both
+hand output services. The property therefore changes publication in practice,
+but the exact relationship between that selection and the optional
+implementation pointer at `[sp+0x5b0]` is not recovered. Capture registration
+logs in any further run:
 
 ```sh
 logcat -b all -d | grep -E 'TrackingApiGlue registering HandTrackingService|TrackingApiGlue registering HandTrackingGlue|ServiceHost Registering|IHandTrackingControl|HandTrackingControlInterface'
 service list | grep -iE 'handtracking|perception'
 ```
 
+## Tracking service control and PAL data paths
+
+The evidence now identifies two distinct interfaces and a separate dynamic
+PAL module:
+
+- The earlier `lc_boot_all.txt` baseline published
+  `oculus.internal.tracking.IHandTrackingService/default` but not
+  `horizonos.perception.handtracking.IHandTrackingControl/default`.
+- After `persist.ovr.tracking.handtracking.use_pal=true`, `svc_pal2.txt` lists
+  `IHandTrackingControl/default`, `IHandTrackingStreamedOutput/default`, and
+  `IHandTrackingDiscreteOutput/default`, alongside the existing
+  `IHandTrackingService/default`.
+- Despite that publication, `lc_pal2.txt` still reports
+  `Tracking Service reports hands DISABLED` and `New VROS control status:
+  hands disabled`. `track_pal2.txt` remains at `frequency_mode="zero"`,
+  `camera_fps=0.0`, `num_frames_received_hand=0`,
+  `running_assets_initialized=false`, `state_translator="CREATED"`, and
+  `mr_service_connected=false`.
+
+In `trackingservice.bin`, the Binder class object for
+`horizonos.perception.handtracking.IHandTrackingControl` is at `0x3fa3f0`.
+The class setup at `0x3889bc` calls `AIBinder_Class_define` (PLT `0x3d6e90`)
+with transaction handler `0x387798`. The generated service-name path formats
+`%s/%s` with descriptor and instance `default`. A separate class object at
+`0x3fa430` is `oculus.internal.tracking.IHandTrackingService`; its handler is
+`0x38ce50`.
+
+The generic service-registration loop around `0x15a150` skips the control
+descriptor when its optional implementation pointer at `[sp+0x5b0]` is null.
+The now-visible service means the implementation is available in the PAL
+configuration, but the precise provider/constructor behind it is unresolved.
+
+The native control Binder stub at `0x387798` exposes these transaction shapes,
+but not their semantic method names:
+
+| Transaction | Parcel input | Implementation call |
+| --- | --- | --- |
+| 1 | one `int32` | virtual slot `+0x30` |
+| 2 | one `bool` | virtual slot `+0x40` |
+| 3 | two `int32` values | virtual slot `+0x48` |
+| 4 | no input | virtual slot `+0x38` |
+
+Do not send a guessed `service call`: the transaction semantics remain
+unknown. `IHandTrackingService/default` is not a drop-in alias; its stub has a
+separate eleven-transaction dispatcher at `0x38ce50`.
+
+The runtime's cached control enum is refreshed at `0x5526a0` through the
+service-hand-state object's virtual getter at vtable slot `+0x48`; the result
+is compared with the cache at `[x26+0xaa8]`. The observed values are `1` for
+enabled and `2` for disabled, with logs at `0x552a30` and `0x552b0c`.
+This identifies the runtime-side status source as an interface getter, not a
+MemoryBroker hand-pose ring read. The concrete getter implementation and its
+transport are not proven to be this Binder stub.
+
+The `Failed to initialize HandTrackingControlInterface!` string at runtime
+`0x541314` belongs to a separate initialization path that requests
+`HandTrackingPerformanceManagerControlInterface` and
+`PerformanceManagerFeatureInterface` around `0x54128c` and `0x5412ac`. It is
+not proof that this runtime attempted the trackingservice Binder descriptor.
+
+### PAL hand-data provider lookup
+
+The PAL path is a separate FpHalBroker shared-library lookup, not a Binder
+service registration. In `libvrruntimeservice.so`:
+
+| Address | Evidence |
+| --- | --- |
+| `0xe21894` | Loads `horizonos.perception.tracking.ITrackedDataSource` (string at `0xe4ad8`). |
+| `0xe2189c` | Loads the `hands` instance string (at `0xb122d`). |
+| `0xe218a4` | Calls PLT `0xf6eaa0`, resolved by `.rela.plt` to `HzuFpHalBroker_getService`. |
+| `0xe22158` | Xref to `HANDTRACKING PAL: broker failed (status=` at `0x101914`. |
+| Following failure path | `OSHandDataQuerier` logs `broker failed (status=-1), falling back to OSSDK`. |
+
+The runtime log shows FpHalBroker trying
+`horizonos.perception.tracking.ITrackedDataSource.hands.so`, failing to load
+it from both the sphal and default namespaces, then falling back to OSSDK.
+The exact filename was not found in the current repo artifact tree or the
+local `hzos_device_test` artifact directory. That local absence is supporting
+evidence only; the device's `dlopen` errors are the direct proof that its
+runtime search did not resolve the module.
+
+A service-list entry for `IHandTrackingControl/default` does not satisfy this
+lookup. The two interfaces have different names and mechanisms: one is an
+Android Binder service published by `trackingservice`; the other is a module
+loaded through FpHalBroker to provide tracked hand data.
+
 ## Mixed Reality service device-name failure
 
-The parent staged the stock v2.10 `mrsystemservice` and dependencies, but it
-exits with `Fatal error: Unknown device name 24.` before it can provide a
-usable `MrSystemServiceIPCServer`. Static tracing points to an unknown name
-returned by calibration-JSON parsing, rather than a direct system property:
+The parent reports that calibration supplied the GSI name
+tdgsi_arm64_ab. The initial parser returned enum 24 at
+libmrengine.so:0x22871c. The suggested Quest 2 fallback to enum 39
+(AstroHollywood) was tested, then mrsystemservice aborted in
+MrEngine_start at 0x36be68.
 
-| Address | Evidence | Reading |
-| --- | --- | --- |
-| `libmrengine.so:0x4d24b4` | Xref to `deviceNameFromCalibrationJson: {}`. | This code path logs a device-name value derived from calibration JSON. |
-| `libmrengine.so:0x4d24fc` | Calls `0x227e50` with the extracted string. | `0x227e50` converts the string to the internal device-name enum. |
-| `libmrengine.so:0x228704` | Logs `deviceNameEnumFromNameString: device {}={} not supported.` on the no-match path. | The parser did not recognize the input name. |
-| `libmrengine.so:0x22871c` | `mov w0, #0x18` before returning from the no-match path. | `0x18` is decimal 24, matching the fatal log. |
-| `libmrengine.so:0x542ed0`, table at `0x8202e` | Enum-to-name switch: index 39 returns `AstroHollywood`; index 43 returns `AstroKingsman`; index 44 returns `AstroSeacliff`. | The Quest 2 Hollywood enum is 39 (`0x27`), not 24. |
+That later abort is explained by the code: MrEngine_start enters
+0x36bc10, masks the supplied enum to one byte at 0x36bc34, accepts only
+values through 0x18 at 0x36bc3c, and branches to the error handler at
+0x36be68 for 39. 0x36be68 calls 0x6f81d0. The fallback therefore passes
+the old unknown-name check but supplies an enum this startup path rejects.
+Do not keep or recommend the 0x22871c -> 39 patch.
 
-The exact calibration file path and JSON field name are not recoverable from
-these callsites or the repository. Do not guess a path under `/vendor`,
-`/odm`, or `/data/misc/mrsystemservice`. The durable fix is for the calibration
-JSON producer to return the supported string `AstroHollywood` for this Quest
-2. The current fatal log does not include the input string; if the temporary
-patch below gets the service past startup, inspect subsequent
-calibration/config logs to identify the actual producer and file.
+The tested enum-39 fallback is invalid for this `MrEngine_start` path, and
+`MrSystemServiceIPCServer` remains unavailable. That is not the PAL
+`dlopen` failure described above. Because the hand querier falls back to OSSDK
+when PAL loading fails, and `track_pal2.txt` says `mr_service_connected=false`,
+the MR service could still be an independent blocker for the fallback. No
+static call link from this failure to the hand-control status has been proven;
+revisit it if the PAL module loads but the tracker remains empty.
 
 ## Ranked fixes and tests
 
-### 1. Temporary Quest 2 fallback for the unknown MR device enum (best next test)
+### 1. Resolve the missing PAL tracked-data-source module
 
-Starting stock `mrsystemservice` is now tested, but it exits before publishing
-its RuntimeIPC endpoint. In `libmrengine.so`, change only the unknown-name
-fallback from enum 24 to enum 39 (`AstroHollywood`) for a Quest 2 diagnostic.
-Add this exact entry to `xr/stage.py`'s existing `CODE_PATCHES` mapping:
-
-```python
-"libmrengine.so": [(0x22871c, bytes.fromhex("00038052"), bytes.fromhex("e0048052"))],
-```
-
-This replaces `mov w0, #0x18` (`00 03 80 52`) with `mov w0, #0x27`
-(`e0 04 80 52`). `libmrengine.so` is staged under `stage/hzlibs/` and loaded
-from `/data/local/tmp/hzxr/hzlibs/libmrengine.so` through the `LD_LIBRARY_PATH`
-that `hzxr.sh start` supplies. Apply it to that staged copy; do not write to
-stock `/odm`. It makes every unrecognized calibration device name look like
-Hollywood, so keep this temporary and Quest 2-specific. It is a diagnostic
-fallback, not a substitute for fixing the calibration JSON input.
-
-The stock v2.10 service and dependency closure are already staged, and
-`hzxr.sh start` launches it before the runtime. Check that it stays alive and
-that the broker publishes its endpoint after applying the fallback:
+Keep `persist.ovr.tracking.handtracking.use_pal=true` for this test: it is the
+setting under which the control and output Binder services appeared. First
+locate the exact v2.10 module on the headset and inspect the linker namespace
+configuration:
 
 ```sh
-tail -30 /data/local/tmp/hzxr/mrsystemservice.log
-dumpsys oculus.internal.IRuntimeIpcBroker/default | grep -i -A4 -B3 'MrSystemServiceIPCServer'
-logcat -b all -d | grep -E 'Unknown device name|AstroHollywood|MrSystemServiceIPCServer|TrackingApiGlue registering HandTrackingService|HandTrackingControlInterface|New VROS control status|Tracking Service reports hands'
-dumpsys tracking | grep -E 'frequency_mode|camera_fps|num_frames_received_hand|running_assets_initialized|state_translator'
+find /odm /vendor /system /system_ext /product /apex -type f \
+  -name 'horizonos.perception.tracking.ITrackedDataSource.hands.so' 2>/dev/null
+grep -n -E 'sphal|search.paths|permitted.paths' /linkerconfig/ld.config.txt
 ```
 
-Success means the service remains running, the endpoint appears and connects,
-the runtime reports `New VROS control status: hands enabled`, and the tracking
-dump advances to a nonzero frequency/frame count. If the service stays up but
-the endpoint does not appear, revisit the RuntimeIPC publisher. If the endpoint
-appears but hand status stays disabled, focus on `IHandTrackingControl`
-publication and the registration logs above.
+If found, record the exact path, owner/mode, and hash, then inspect its `DT_NEEDED`
+dependencies on the host with the NDK's `llvm-readelf -d`. Determine whether
+that path is in the namespace search paths printed above. If the module is
+present outside those paths, stage the exact library and its matching
+v2.10 dependencies in a namespace-visible location. If it is absent, obtain
+that exact library from an authorized local stock v2.10 dump and stage its
+complete dependency closure. Do not substitute a stub: FpHalBroker expects a
+real `ITrackedDataSource` implementation.
+
+`/odm` is stock read-only. If a runtime overlay is the only way to expose the
+matching module at the required path, use a temporary bind mount from a staged
+copy and keep the underlying `/odm` bytes untouched. The mount target should
+be chosen only after checking `ld.config.txt`; the current evidence does not
+establish one exact target directory. Restart the XR runtime using the
+existing `hzxr.sh start` flow, then check whether the `not found` errors and
+`broker failed (status=-1)` disappear:
+
+```sh
+logcat -b all -d | grep -E 'FpHalBroker|OSHandDataQuerier|ITrackedDataSource'
+dumpsys tracking | grep -E 'frequency_mode|camera_fps|num_frames_received_hand|running_assets_initialized|state_translator|mr_service_connected'
+```
+
+A successful module load is only the first checkpoint. Continue only if the
+runtime reports enabled status and the tracking dump advances beyond zero
+frequency/frames. If the module loads but hands remain disabled, preserve the
+new logs and investigate the OSSDK fallback/MR-service connection separately.
 
 ### 2. Use the manual-request preference only as a diagnostic
 
 The schema contains `manual_hand_tracking_request_signal` as a Boolean
 cross-user value (`scope=2`) owned by `com.oculus.systemdriver`; it belongs in
 `/data/oculus/preferences/db/user0.db`. The current automatic transition
-already sends a Hands request, so this is lower confidence than fixing MR
-service startup and checking control-service publication. It can test whether
-the manual-request listener reaches the same control path.
+already sends a Hands request, so this is lower confidence than resolving the
+missing PAL provider and checking its effect on the existing control endpoint.
+It can test whether the manual-request listener reaches the same control path.
 
 Apply before starting `settingsserver`/the runtime (or through a compatible
 PreferencesService client that notifies listeners):
@@ -242,8 +352,9 @@ Keep the established values as they are:
 /data/oculus/preferences/db/user0.db   multimodal_hands_and_controllers_enabled = false (scope 2)
 ```
 
-Do not enable multimodality for the first test. Do not seed
-`hand_tracking_use_iot`, PAL selectors, or any `vros_signal` row by guess.
+Do not enable multimodality for this diagnostic. Do not change
+`hand_tracking_use_iot` or other PAL selectors, or add any `vros_signal` row
+by guess.
 
 ### 3. Treat the v71 PreferencesService warning as a separate UI issue
 
@@ -259,16 +370,53 @@ runtime uses.
 
 ## Patch decision
 
-The only new patch candidate is the temporary `libmrengine.so` fallback above:
-it addresses the confirmed `mrsystemservice` fatal before the runtime can
-connect. Do not patch `trackingservice`'s `0x157034` conditional yet; the
-traced config constructor already supplies `1`, so forcing it would not explain
-the observed missing Binder service. Do not patch the runtime's cached VROS
-status, which would make it assume that tracking started. Keep the existing
-`libmemorybroker.so` patches as documented in
-[`MEMORYBROKER_FIX.md`](MEMORYBROKER_FIX.md).
+No binary patch is justified by the current evidence. The PAL failure needs
+the matching dynamic provider and dependencies; patching the runtime to ignore
+`HzuFpHalBroker_getService` failure or to force cached status enabled would
+hide the failure without producing hand data. Do not force the
+`0x15a154` null-pointer registration guard: the implementation pointer is
+unknown, and the PAL configuration now publishes the endpoint without that
+patch. Do not patch trackingservice's `0x157034` condition; the traced
+constructor supplies the true byte already. The MR enum fallback reaches an
+explicit out-of-range abort.
 
-Best next experiment: patch the staged `libmrengine.so` fallback to enum 39,
-confirm `mrsystemservice` survives and publishes `MrSystemServiceIPCServer`,
-then check whether trackingservice emits the hand-service registration log and
-whether VROS reports hands enabled.
+The existing `libmemorybroker.so` patches remain as documented in
+[MEMORYBROKER_FIX.md](MEMORYBROKER_FIX.md).
+
+Best next device action: search for the exact
+`horizonos.perception.tracking.ITrackedDataSource.hands.so` module and compare
+its location with `/linkerconfig/ld.config.txt`. This directly tests the
+runtime's proven PAL load failure. Keep `use_pal=true` during that test because
+it is also the configuration in which the hand-control Binder endpoint was
+observed.
+
+## Parent device experiment log (round 4)
+
+- `persist.ovr.tracking.handtracking.use_pal true` (persisted across GSI reboot) makes `trackingservice`
+  publish `horizonos.perception.handtracking.IHandTrackingControl/default`,
+  `IHandTrackingStreamedOutput/default` and `IHandTrackingDiscreteOutput/default` at boot. `xr/init/hzxr_memorybroker.rc`
+  now sets the selector `on early-boot`. The endpoint is therefore no longer the missing piece.
+- The runtime still loops `Setting pref store signal to Hands expecting response from VROS` /
+  `pending modality OS change timed out`, and `OSHandDataQuerier` logs
+  `HANDTRACKING PAL: broker failed (status=-1), falling back to OSSDK`. FpHalBroker tries to dlopen
+  `horizonos.perception.tracking.ITrackedDataSource.hands.so` from the sphal and default namespaces and fails.
+- `find /odm /vendor /system /system_ext /product /apex /data -name '*ITrackedDataSource*'` on the device finds
+  nothing, and the v2.10 OTA images (`system_ext`, `vendor`, `system`, `product`, `odm`) and the
+  `/odm/apex/com.meta.xr.apex` payload do not contain that module either. The PAL fallback to OSSDK is therefore
+  probably normal for this Quest 2 build; the PAL "broker failed" line is not proof of the hand-control blocker.
+- Hand-engine boot state (fresh boot, use_pal=true): `UnifiedHandBodyEngine` builds its 4-camera configuration
+  (`setNumCamerasHand`, `setCameraConfigurationHand` 0..3) and the exposure control, but the engine never
+  receives an activation: `HandTrackingState` stays `CREATED`, `frequency_mode "zero"`, `camera_fps 0`,
+  `mr_service_connected false`.
+- Direct Binder probes against `horizonos.perception.handtracking.IHandTrackingControl/default` (a small
+  platform-binder client built with NDK clang, sending `Parcel::writeInterfaceToken(...)` + one argument):
+  transaction 4 (no args) returns status -61 (ENODATA) on this boot; transactions 1 (int32), 2 (bool) and
+  3 (int32,int32) return status 0 with an int32 0 reply. Effects in trackingservice logcat: txn 2
+  (bool true) logs `NIMBLE:UnifiedHandBodyTracking:ExposureControl: Resetting FMM Notifications!`; txn 3 (1,1)
+  logs `... ExposureControl: Hand frequency enabled: true`; txn 1 logs nothing observable. None of them changes
+  `frequency_mode`, `state_translator` or starts the hand stream, so these transactions are not a guessed
+  "enable hands" switch and must not be relied on.
+- Still open: what actually moves the tracking service from "hands disabled" to "hands enabled" for the
+  runtime's OSSDK status (the VROS response the runtime waits for), and whether `mr_service_connected`
+  (MrSystemService / MrSystemServiceIPCServer) is a prerequisite. `mrsystemservice` itself is not usable here
+  (fatal on the calibration device name, deterministic MrEngine_start abort afterwards).
